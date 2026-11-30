@@ -269,6 +269,21 @@ export const ERROR_CODE = {
     errorCode: 'PUSH_SEND_FAILED',
     message: '외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함',
   },
+  EMAIL_DUPLICATE: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'EMAIL_DUPLICATE',
+    message: '이미 가입된 이메일로 인증코드 발송을 요청함',
+  },
+  CODE_ALREADY_SENT: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'CODE_ALREADY_SENT',
+    message: '인증코드 재발송 대기 시간이 지나지 않음',
+  },
+  EMAIL_DAILY_LIMIT_EXCEEDED: {
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    errorCode: 'EMAIL_DAILY_LIMIT_EXCEEDED',
+    message: '이메일별 일일 인증코드 발송 한도를 초과함',
+  },
   EMAIL_SEND_FAILED: {
     status: HttpStatus.INTERNAL_SERVER_ERROR,
     errorCode: 'EMAIL_SEND_FAILED',

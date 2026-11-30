@@ -165,6 +165,7 @@ async createTask(@Body() dto: CreateTaskDto, @CurrentUser() user: UserPayload) {
 | `UnauthorizedError` | 401 | `UNAUTHORIZED` | 인증에 실패했습니다 |
 | `ForbiddenError` | 403 | `FORBIDDEN` | 접근 권한이 없습니다 |
 | `NotFoundError` | 404 | `NOT_FOUND` | 리소스를 찾을 수 없습니다 |
+| `TooManyRequestsError` | 429 | 명시 필요 | 명시 필요 |
 | `InternalServerError` | 500 | `INTERNAL_SERVER_ERROR` | 서버에 에러 발생 |
 
 - 클래스는 노션 컨벤션의 코드와 동일합니다. (`custom.error.ts`)
@@ -203,6 +204,7 @@ throw new ForbiddenError(); // 인자를 생략하면 기본 errorCode·reason
 | 404 | Not Found | 지정한 리소스를 찾을 수 없음 |
 | 409 | Conflict | 서버가 요청을 수행하는 중에 충돌 발생 |
 | 413 | Payload Too Large | 요청 본문이 허용된 크기를 초과 |
+| 429 | Too Many Requests | 요청 한도를 초과 |
 | 500 | Internal Server Error | 서버에 에러 발생 |
 | 501 | Not Implemented | 요청한 URI의 메소드에 대해 서버가 구현하고 있지 않음 |
 
@@ -269,6 +271,9 @@ throw new ForbiddenError(); // 인자를 생략하면 기본 errorCode·reason
 | 404 | `FCM_TOKEN_NOT_FOUND` | 푸시를 보낼 사용자의 디바이스(FCM) 토큰이 Redis에 존재하지 않음 |
 | 404 | `FOLDER_NOT_FOUND` | 요청한 폴더(Folder)가 존재하지 않음 |
 | 500 | `PUSH_SEND_FAILED` | 외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함 |
+| 400 | `EMAIL_DUPLICATE` | 이미 가입된 이메일로 인증코드 발송을 요청함 |
+| 400 | `CODE_ALREADY_SENT` | 인증코드 재발송 대기 시간이 지나지 않음 |
+| 429 | `EMAIL_DAILY_LIMIT_EXCEEDED` | 이메일별 일일 인증코드 발송 한도를 초과함 |
 | 500 | `EMAIL_SEND_FAILED` | 외부 API 연동 문제로 이메일 인증 코드 및 임시 비밀번호 발송에 실패함 |
 | 500 | `SIGNUP_FAILED` | DB 트랜잭션 오류 등의 서버 문제로 회원가입 처리에 실패함 |
 | 500 | `USER_WITHDRAW_FAILED` | DB 트랜잭션 오류 등의 서버 문제로 회원 탈퇴 처리에 실패함 |

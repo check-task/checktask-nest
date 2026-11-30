@@ -3,7 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AlarmModule } from './alarms/alarm.module';
-// import { AuthModule } from './auth/auth.module';
+import { AuthModule } from './auth/auth.module';
 import { JwtAuthModule } from './common/auth/jwt-auth.module';
 import { validateEnv } from './common/config/env.validation';
 import { dataSourceOptions } from './common/database/data-source';
@@ -25,7 +25,7 @@ import { UserModule } from './users/user.module';
       inject: [ConfigService],
     }),
     JwtAuthModule,
-    // AuthModule,
+    AuthModule,
     RedisModule,
     S3Module,
     FcmModule,

@@ -58,6 +58,13 @@ export class NotFoundError extends CustomError {
   }
 }
 
+// 429 Too Many Requests
+export class TooManyRequestsError extends CustomError {
+  constructor(errorCode: string, reason: string, data: unknown = null) {
+    super(429, errorCode, reason, data);
+  }
+}
+
 // 500 Internal Server Error
 export class InternalServerError extends CustomError {
   constructor(
