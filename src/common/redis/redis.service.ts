@@ -30,6 +30,10 @@ export class RedisService implements OnModuleDestroy {
     return this.client.get(key);
   }
 
+  eval(script: string, keys: string[], args: (string | number)[]) {
+    return this.client.eval(script, keys.length, ...keys, ...args);
+  }
+
   async del(key: string) {
     await this.client.del(key);
   }

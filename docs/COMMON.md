@@ -248,6 +248,7 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | `del(key)` | 키 삭제 |
 | `setIfNotExists(key, value, ttlSeconds)` | 키가 없을 때만 저장하고 저장했으면 `true` (`SET NX EX`, cron 락용) |
 | `incr(key, ttlSeconds?)` | 1 증가 후 값을 반환. 처음 생성된 키일 때만 TTL을 겁니다. (일일 횟수 제한용) |
+| `eval(script, keys, args)` | 도메인에서 정의한 Lua 스크립트를 실행. 여러 키의 상태를 한 번에 확인하고 갱신할 때 사용 |
 
 ### 사용 규칙
 
