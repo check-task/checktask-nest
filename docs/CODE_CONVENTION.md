@@ -156,6 +156,7 @@ async createTask(@Body() dto: CreateTaskDto, @CurrentUser() user: UserPayload) {
   - 실패해도 본 작업은 성공이어야 하면(푸시 알림 같은 부가 작업) → 예외를 던지지 않고 결과값으로 반환합니다. (예: `FcmService.send()` → `'SENT' | 'INVALID_TOKEN' | 'FAILED'`)
   - try 블록에는 **외부 API 호출만** 넣습니다. DB 작업 등 다른 로직을 함께 감싸지 않습니다.
   - 이미 처리된 `common/` 클라이언트(`MailService`, `FcmService` 등)를 호출할 때는 다시 try/catch로 감싸지 않습니다.
+- 외부 파일 업로드 이후 DB 저장에 실패하면 해당 파일을 정리해야 하므로, 이 경우 DB 트랜잭션만 별도로 감싸고 정리 실패는 로그로 남깁니다.
 - 에러는 서비스에서 `src/common/response/error/custom.error.ts`의 **상태별 커스텀 에러**를 던집니다.
 - errorCode는 아래 [6. 에러 코드](#6-에러-코드) 표에 있는 값을 사용하고, 상태 코드에 맞는 클래스를 고릅니다. (예: `TASK_NOT_FOUND` → `NotFoundError`)
 
@@ -271,6 +272,7 @@ throw new ForbiddenError(); // 인자를 생략하면 기본 errorCode·reason
 | 404 | `FCM_TOKEN_NOT_FOUND` | 푸시를 보낼 사용자의 디바이스(FCM) 토큰이 Redis에 존재하지 않음 |
 | 404 | `FOLDER_NOT_FOUND` | 요청한 폴더(Folder)가 존재하지 않음 |
 | 500 | `PUSH_SEND_FAILED` | 외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함 |
+| 400 | `EMAIL_NOT_VERIFIED` | 회원가입에 필요한 이메일 인증이 완료되지 않음 |
 | 400 | `EMAIL_DUPLICATE` | 이미 가입된 이메일로 인증코드 발송을 요청함 |
 | 400 | `CODE_ALREADY_SENT` | 인증코드 재발송 대기 시간이 지나지 않음 |
 | 400 | `CODE_EXPIRED` | 인증코드가 만료되었거나 더 이상 사용할 수 없음 |

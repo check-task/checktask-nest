@@ -59,6 +59,22 @@ export class S3Service implements OnModuleDestroy {
     });
   }
 
+  async uploadProfileImage(
+    buffer: Buffer,
+    contentType: string,
+  ): Promise<string> {
+    const key = `profile/${randomUUID()}`;
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        Body: buffer,
+        ContentType: contentType,
+      }),
+    );
+    return key;
+  }
+
   async delete(key: string) {
     await this.client.send(
       new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),

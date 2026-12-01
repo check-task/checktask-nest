@@ -262,6 +262,8 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 
 `S3Service` — 파일은 서버를 거치지 않고 **Presigned URL**로 클라이언트가 직접 올리고 받습니다. 버킷은 비공개이며 URL 유효 시간은 5분입니다.
 
+레거시 자체 회원가입(`POST /api/v1/auth/signup`)은 기존 `multipart/form-data` 계약을 유지하기 위해 선택 항목인 `profileImage`를 서버에서 S3로 업로드합니다. 기존 요청과 동일하게 파일당 최대 100MB를 받으며, DB 가입 저장이 실패하면 업로드한 파일을 정리합니다.
+
 | 메서드 | 동작 |
 |---|---|
 | `getUploadUrl(dir, fileName, contentType)` | `{ key, url }` 반환. key는 `{dir}/{UUID}{확장자}` |

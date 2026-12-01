@@ -269,6 +269,11 @@ export const ERROR_CODE = {
     errorCode: 'PUSH_SEND_FAILED',
     message: '외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함',
   },
+  EMAIL_NOT_VERIFIED: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'EMAIL_NOT_VERIFIED',
+    message: '회원가입에 필요한 이메일 인증이 완료되지 않음',
+  },
   EMAIL_DUPLICATE: {
     status: HttpStatus.BAD_REQUEST,
     errorCode: 'EMAIL_DUPLICATE',

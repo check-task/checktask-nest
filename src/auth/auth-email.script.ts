@@ -82,8 +82,10 @@ end
 
 export const VERIFY_SIGNUP_EMAIL = `
 local codeKey = KEYS[1]
+local verifiedKey = KEYS[2]
 local submittedDigest = ARGV[1]
 local maxFailures = tonumber(ARGV[2])
+local verifiedTtlSeconds = ARGV[3]
 
 local storedCode = redis.call('GET', codeKey)
 local remainingMs = redis.call('PTTL', codeKey)
@@ -104,6 +106,7 @@ expectedDigest = expectedDigest or storedCode
 
 if submittedDigest == expectedDigest then
   redis.call('DEL', codeKey)
+  redis.call('SET', verifiedKey, '1', 'EX', verifiedTtlSeconds)
   return 'verified'
 end
 

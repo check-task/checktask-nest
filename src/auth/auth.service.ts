@@ -1,18 +1,35 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import { hash } from 'bcrypt';
 import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { MailService } from '../common/mail/mail.service';
 import { RedisService } from '../common/redis/redis.service';
-import { BadRequestError, InternalServerError, TooManyRequestsError } from '../common/response/error/custom.error';
+import { S3Service } from '../common/s3/s3.service';
+import {
+  BadRequestError,
+  InternalServerError,
+  TooManyRequestsError,
+} from '../common/response/error/custom.error';
+import { toKstString } from '../common/utils/date.util';
+import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
+import { UserAgreement } from '../users/entities/user-agreement.entity';
+import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
 import { User } from '../users/entities/user.entity';
-import { REFUND_SIGNUP_EMAIL, RESERVE_SIGNUP_EMAIL, VERIFY_SIGNUP_EMAIL } from './auth-email.script';
+import {
+  REFUND_SIGNUP_EMAIL,
+  RESERVE_SIGNUP_EMAIL,
+  VERIFY_SIGNUP_EMAIL,
+} from './auth-email.script';
+import { SignupDto } from './auth.dto';
 
 const CODE_VALIDITY_SECONDS = 120; // 발급 후 인증에 사용할 수 있는 시간
 const CODE_RETENTION_SECONDS = 600; // 미사용 코드를 만료 판정용으로 보관하는 최대 시간
 const DAILY_SEND_LIMIT = 5;
 const MAX_CODE_FAILURES = 5;
+const VERIFIED_EMAIL_TTL_SECONDS = 600;
+const PASSWORD_HASH_ROUNDS = 10;
 
 @Injectable()
 export class AuthService {
@@ -24,9 +41,122 @@ export class AuthService {
     private readonly userRepository: Repository<User>,
     private readonly redisService: RedisService,
     private readonly mailService: MailService,
+    private readonly s3Service: S3Service,
     config: ConfigService,
   ) {
     this.codeSecret = config.getOrThrow<string>('JWT_SECRET');
+  }
+
+  /**
+   * 이메일 인증을 완료한 사용자의 계정과 기본 설정을 생성한다.
+   * @throws BadRequestError 이메일 인증 미완료, 중복 이메일 또는 잘못된 입력
+   * @throws InternalServerError 회원가입 저장 실패
+   */
+  async signup(
+    dto: SignupDto,
+    profileImage?: { buffer: Buffer; mimetype: string },
+  ): Promise<void> {
+    const email = dto.email.toLowerCase();
+    const verifiedKey = this.getVerifiedEmailKey(this.getEmailKey(email));
+    if (!(await this.redisService.get(verifiedKey))) {
+      throw new BadRequestError(
+        'EMAIL_NOT_VERIFIED',
+        '이메일 인증이 필요합니다.',
+      );
+    }
+    if (await this.IsEmail(email)) {
+      throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
+    }
+    if (Buffer.byteLength(dto.password) > 72) {
+      throw new BadRequestError(
+        'INVALID_INPUT',
+        '비밀번호는 72바이트 이하여야 합니다.',
+      );
+    }
+
+    const password = await hash(dto.password, PASSWORD_HASH_ROUNDS).catch(
+      (error: unknown) => this.failSignup('회원가입 비밀번호 해싱 실패', error),
+    );
+    const profileImageKey = profileImage
+      ? await this.s3Service
+          .uploadProfileImage(profileImage.buffer, profileImage.mimetype)
+          .catch((error: unknown) =>
+            this.failSignup('회원가입 프로필 이미지 업로드 실패', error),
+          )
+      : null;
+    const agreedDate = toKstString(new Date()).slice(0, 10);
+
+    try {
+      await this.userRepository.manager.transaction(async (manager) => {
+        const user = await manager.save(User, {
+          email,
+          password,
+          nickname: dto.nickname,
+          phoneNum: dto.phoneNum ?? '',
+          profileImage: profileImageKey,
+        });
+        await manager.insert(Folder, {
+          userId: user.id,
+          folderTitle: DEFAULT_FOLDER_TITLE,
+          color: '#818892',
+        });
+        await manager.insert(UserAlarmSetting, { userId: user.id });
+        await manager.insert(UserAgreement, {
+          userId: user.id,
+          termsAgreedAt: agreedDate,
+          isPush: true,
+          pushUpdatedAt: agreedDate,
+          isThirdParty: true,
+          thirdPartyUpdatedAt: agreedDate,
+          isMarketing: true,
+          marketingUpdatedAt: agreedDate,
+        });
+      });
+    } catch (error) {
+      if (profileImageKey) {
+        await this.s3Service
+          .delete(profileImageKey)
+          .catch((cleanupError: unknown) => {
+            this.logger.error(
+              '회원가입 실패 후 프로필 이미지 정리 실패',
+              cleanupError,
+            );
+          });
+      }
+      if (error instanceof QueryFailedError) {
+        const dbError = error.driverError as {
+          code?: string;
+          constraint?: string;
+        };
+        if (
+          dbError.code === '23505' &&
+          dbError.constraint === 'User_email_key'
+        ) {
+          throw new BadRequestError(
+            'EMAIL_DUPLICATE',
+            '이미 가입된 이메일입니다.',
+          );
+        }
+      }
+      this.failSignup('회원가입 DB 저장 실패', error);
+    }
+
+    await this.redisService.del(verifiedKey).catch((error: unknown) => {
+      this.logger.error('회원가입 후 이메일 인증 상태 정리 실패', error);
+    });
+  }
+
+  private failSignup(message: string, error: unknown): never {
+    this.logger.error(
+      message,
+      error instanceof Error
+        ? error.stack?.split('\n').slice(1).join('\n')
+        : undefined,
+    );
+    throw new InternalServerError(
+      'SIGNUP_FAILED',
+      '회원가입 처리 중 오류가 발생했습니다.',
+    );
   }
 
   /**
@@ -135,8 +265,12 @@ export class AuthService {
     // 성공 또는 오입력 5회에 도달하면 같은 실행 안에서 코드를 삭제한다.
     const result = await this.redisService.eval(
       VERIFY_SIGNUP_EMAIL,
-      [`signup_email_code:{${emailKey}}`],
-      [this.getCodeDigest(emailKey, code), MAX_CODE_FAILURES],
+      [`signup_email_code:{${emailKey}}`, this.getVerifiedEmailKey(emailKey)],
+      [
+        this.getCodeDigest(emailKey, code),
+        MAX_CODE_FAILURES,
+        VERIFIED_EMAIL_TTL_SECONDS,
+      ],
     );
 
     switch (result) {
@@ -167,6 +301,10 @@ export class AuthService {
     return createHash('sha256').update(email.toLowerCase()).digest('hex');
   }
 
+  private getVerifiedEmailKey(emailKey: string): string {
+    return `signup_email_verified:{${emailKey}}`;
+  }
+
   private getCodeDigest(emailKey: string, code: string): string {
     // Redis에는 원본 코드 대신 이메일 식별값과 코드를 묶어 계산한 HMAC을 저장한다.
     return createHmac('sha256', this.codeSecret)
@@ -179,7 +317,9 @@ export class AuthService {
     return this.userRepository
       .createQueryBuilder('user')
       .withDeleted()
-      .where('LOWER(user.email) = :email', { email: enteredEmail.toLowerCase() })
+      .where('LOWER(user.email) = :email', {
+        email: enteredEmail.toLowerCase(),
+      })
       .getExists();
   }
 }
