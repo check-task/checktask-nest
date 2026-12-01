@@ -284,6 +284,16 @@ export const ERROR_CODE = {
     errorCode: 'EMAIL_DAILY_LIMIT_EXCEEDED',
     message: '이메일별 일일 인증코드 발송 한도를 초과함',
   },
+  CODE_EXPIRED: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'CODE_EXPIRED',
+    message: '인증코드가 만료되었거나 더 이상 사용할 수 없음',
+  },
+  INVALID_CODE: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'INVALID_CODE',
+    message: '입력한 인증코드가 일치하지 않음',
+  },
   EMAIL_SEND_FAILED: {
     status: HttpStatus.INTERNAL_SERVER_ERROR,
     errorCode: 'EMAIL_SEND_FAILED',

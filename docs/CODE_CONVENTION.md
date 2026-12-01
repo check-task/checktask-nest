@@ -273,6 +273,8 @@ throw new ForbiddenError(); // 인자를 생략하면 기본 errorCode·reason
 | 500 | `PUSH_SEND_FAILED` | 외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함 |
 | 400 | `EMAIL_DUPLICATE` | 이미 가입된 이메일로 인증코드 발송을 요청함 |
 | 400 | `CODE_ALREADY_SENT` | 인증코드 재발송 대기 시간이 지나지 않음 |
+| 400 | `CODE_EXPIRED` | 인증코드가 만료되었거나 더 이상 사용할 수 없음 |
+| 400 | `INVALID_CODE` | 입력한 인증코드가 일치하지 않음 |
 | 429 | `EMAIL_DAILY_LIMIT_EXCEEDED` | 이메일별 일일 인증코드 발송 한도를 초과함 |
 | 500 | `EMAIL_SEND_FAILED` | 외부 API 연동 문제로 이메일 인증 코드 및 임시 비밀번호 발송에 실패함 |
 | 500 | `SIGNUP_FAILED` | DB 트랜잭션 오류 등의 서버 문제로 회원가입 처리에 실패함 |

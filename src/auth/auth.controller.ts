@@ -2,7 +2,7 @@ import { Body, Controller, HttpCode, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../common/auth/decorators/public.decorator';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import { SendSignupEmailDto } from './auth.dto';
+import { SendSignupEmailDto, VerifyEmailDto } from './auth.dto';
 import { AuthService } from './auth.service';
 
 @ApiTags('Auth')
@@ -26,5 +26,14 @@ export class AuthController {
   async reSendSignupEmail(@Body() dto: SendSignupEmailDto) {
     await this.authService.sendSignupEmail(dto.email);
     return { message: '인증코드가 재발송되었습니다.', data: null };
+  }
+
+  @Public()
+  @Post('email/verify')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '자체 회원가입 인증코드 인증' })
+  async verifyEmail(@Body() dto: VerifyEmailDto) {
+    await this.authService.verifyEmail(dto.email, dto.code);
+    return { message: '이메일 인증이 완료되었습니다.', data: null };
   }
 }
