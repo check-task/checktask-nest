@@ -18,4 +18,13 @@ export class AuthController {
     await this.authService.sendSignupEmail(dto.email);
     return { message: '인증코드가 발송되었습니다.', data: null };
   }
+
+  @Public()
+  @Post('email/resend')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '이메일 인증코드 재발송' })
+  async reSendSignupEmail(@Body() dto: SendSignupEmailDto) {
+    await this.authService.sendSignupEmail(dto.email);
+    return { message: '인증코드가 재발송되었습니다.', data: null };
+  }
 }
