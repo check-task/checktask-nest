@@ -173,4 +173,13 @@ export class AuthService {
       .update(`signup_email:${emailKey}:${code}`)
       .digest('hex');
   }
+
+  async IsEmail(enteredEmail: string): Promise<boolean> {
+    // 소프트 삭제된 행도 DB의 이메일 중복 제약에 포함된다.
+    return this.userRepository
+      .createQueryBuilder('user')
+      .withDeleted()
+      .where('LOWER(user.email) = :email', { email: enteredEmail.toLowerCase() })
+      .getExists();
+  }
 }

@@ -36,4 +36,13 @@ export class AuthController {
     await this.authService.verifyEmail(dto.email, dto.code);
     return { message: '이메일 인증이 완료되었습니다.', data: null };
   }
+
+  @Public()
+  @Post('check-email')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '이메일 중복 체크' })
+  async IsEmail(@Body() dto: SendSignupEmailDto) {
+    const result = await this.authService.IsEmail(dto.email);
+    return { message: '이메일 중복 체크 성공', data: {isDuplicate: result} };
+  }
 }
