@@ -9,7 +9,8 @@ local dailyLimit = tonumber(ARGV[1])
 local ttlSeconds = ARGV[2]
 local codeDigest = ARGV[3]
 
-local count = tonumber(redis.call('GET', dailyCountKey) or '0')
+local storedCount = redis.call('GET', dailyCountKey)
+local count = tonumber(storedCount or '0')
 if count >= dailyLimit then
   return 'daily_limit'
 end
@@ -24,9 +25,36 @@ local daySeconds = 86400
 local nextMidnight = (math.floor((now + kstOffset) / daySeconds) + 1)
   * daySeconds - kstOffset
 
+local function rollbackReservation(errorMessage)
+  local restoreCount
+  if storedCount then
+    restoreCount = redis.pcall('DECR', dailyCountKey)
+  else
+    restoreCount = redis.pcall('DEL', dailyCountKey)
+  end
+  local removeCooldown = redis.pcall('DEL', cooldownKey)
+  if (type(restoreCount) == 'table' and restoreCount.err)
+    or (type(removeCooldown) == 'table' and removeCooldown.err) then
+    return redis.error_reply('ERR signup email reservation rollback failed: ' .. errorMessage)
+  end
+  return redis.error_reply('ERR signup email reservation failed: ' .. errorMessage)
+end
+
 redis.call('INCR', dailyCountKey)
-redis.call('EXPIREAT', dailyCountKey, nextMidnight)
-redis.call('SET', cooldownKey, '1', 'EX', ttlSeconds)
-redis.call('SET', codeKey, codeDigest, 'EX', ttlSeconds)
+local expiry = redis.pcall('EXPIREAT', dailyCountKey, nextMidnight)
+if type(expiry) == 'table' and expiry.err then
+  return rollbackReservation(expiry.err)
+end
+
+local cooldown = redis.pcall('SET', cooldownKey, '1', 'EX', ttlSeconds)
+if type(cooldown) == 'table' and cooldown.err then
+  return rollbackReservation(cooldown.err)
+end
+
+local code = redis.pcall('SET', codeKey, codeDigest, 'EX', ttlSeconds)
+if type(code) == 'table' and code.err then
+  return rollbackReservation(code.err)
+end
+
 return 'reserved'
 `;
