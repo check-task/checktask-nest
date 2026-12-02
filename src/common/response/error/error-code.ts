@@ -269,6 +269,36 @@ export const ERROR_CODE = {
     errorCode: 'PUSH_SEND_FAILED',
     message: '외부 API(FCM) 연동 문제로 푸시 알림 발송에 실패함',
   },
+  EMAIL_NOT_VERIFIED: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'EMAIL_NOT_VERIFIED',
+    message: '회원가입에 필요한 이메일 인증이 완료되지 않음',
+  },
+  EMAIL_DUPLICATE: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'EMAIL_DUPLICATE',
+    message: '이미 가입된 이메일로 인증코드 발송을 요청함',
+  },
+  CODE_ALREADY_SENT: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'CODE_ALREADY_SENT',
+    message: '인증코드 재발송 대기 시간이 지나지 않음',
+  },
+  EMAIL_DAILY_LIMIT_EXCEEDED: {
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    errorCode: 'EMAIL_DAILY_LIMIT_EXCEEDED',
+    message: '이메일별 일일 인증코드 발송 한도를 초과함',
+  },
+  CODE_EXPIRED: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'CODE_EXPIRED',
+    message: '인증코드가 만료되었거나 더 이상 사용할 수 없음',
+  },
+  INVALID_CODE: {
+    status: HttpStatus.BAD_REQUEST,
+    errorCode: 'INVALID_CODE',
+    message: '입력한 인증코드가 일치하지 않음',
+  },
   EMAIL_SEND_FAILED: {
     status: HttpStatus.INTERNAL_SERVER_ERROR,
     errorCode: 'EMAIL_SEND_FAILED',
