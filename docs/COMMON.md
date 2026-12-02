@@ -63,12 +63,20 @@ Access Token **검증**만 담당합니다. 발급(로그인·재발급)은 `aut
 | 구성 | 역할 |
 |---|---|
 | `JwtAuthGuard` | `main.ts`에서 전역 등록. `@Public()`이 붙은 핸들러·클래스는 검사하지 않습니다. 실패 원인별로 errorCode를 나눠 던집니다. ([CODE_CONVENTION 실패 응답](CODE_CONVENTION.md#실패) 참고) |
-| `JwtStrategy` | `Authorization: Bearer <token>`을 `JWT_SECRET`으로 검증하고, payload의 `id`가 정수가 아니면 `UNAUTHORIZED`를 던집니다. |
+| `JwtStrategy` | Bearer 헤더를 우선 읽고, 헤더가 없으면 `__Host-access_token` 쿠키를 읽습니다. `JWT_SECRET`으로 서명과 만료를 검증합니다. |
 | `@CurrentUser()` | `request.user`(`UserPayload = { id: number }`)를 꺼냅니다. |
 | `@Public()` | 인증 없이 열어둘 라우트에 붙입니다. |
 
-- **`AccessTokenPayload`** (`jwt.strategy.ts`): `{ id: number, provider: Provider | null, providerId: string | null }`. 레거시(`checktask-back`)와 같은 형태라 기존 토큰도 그대로 검증되며, `auth` 도메인에서 토큰을 발급할 때도 이 타입을 씁니다. 소셜 로그인이 아니면 `provider`·`providerId`는 `null`입니다.
+- Access Token과 Refresh Token은 발급 경로를 `channel`로 서명합니다. 웹 Access Token은 쿠키에서, 앱 Access Token은 Bearer 헤더에서 검증합니다. 웹 갱신 API는 웹 Refresh Token만 받습니다. `channel` 도입 전에 발급한 토큰은 다시 로그인해 교체해야 합니다.
 - 컨트롤러에서 쓰는 규칙은 [ARCHITECTURE Controller](ARCHITECTURE.md#controller)를 따릅니다.
+
+`POST /api/v1/auth/signin`과 `POST /api/v1/auth/refresh`는 Access Token과 Refresh Token을 `HttpOnly; Secure; SameSite=Lax` 쿠키로 전달합니다. 프론트는 교차 출처 호출에 `credentials: 'include'`를 사용하며, 갱신 요청 본문은 비워 둡니다. 서버는 로그인·갱신과 쿠키 인증을 사용하는 상태 변경 요청의 `Origin`이 허용 목록과 정확히 일치하는지 검사합니다.
+
+갱신 시 Redis에서 현재 Refresh Token을 원자적으로 교체합니다. 같은 세션의 사용된 토큰이 다시 들어오면 그 세션의 이후 갱신을 차단하고 `401 INVALID_REFRESH_TOKEN`을 반환합니다. 클라이언트는 동시 갱신을 피하고 이 응답을 받으면 다시 로그인합니다. 이미 발급된 Access Token은 자체 만료 시각까지 유효합니다.
+
+앱은 `POST /api/v1/auth/app/refresh`에 `Authorization: Bearer <Refresh Token>`을 보내며 요청 본문은 비워 둡니다. 응답 JSON의 `data`에 `accessToken`, `refreshToken`, `accessTokenExpireIn`(초)이 들어갑니다. 갱신에 성공하면 앱은 저장한 두 토큰을 함께 교체합니다.
+
+웹과 앱은 `POST /api/v1/auth/logout`을 사용하고 요청 본문은 비워 둡니다. 웹은 쿠키를 포함해 호출하며, 서버는 Origin을 검사하고 인증 쿠키 두 개를 만료시킵니다. 앱은 Bearer 헤더로 앱 Refresh Token을 보내고 성공 응답을 받으면 기기에 저장한 두 토큰을 삭제합니다. 서버는 해당 Redis 세션을 폐기합니다. 이미 발급된 Access Token의 서버 유효 기간은 토큰의 만료 시각까지입니다.
 
 ---
 
@@ -325,7 +333,8 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | s3 | `AWS_REGION`, `AWS_S3_BUCKET` | ✅ | |
 | s3 | `AWS_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY` | | 비우면 SDK 기본 자격 증명(EC2 IAM Role 등) 사용 |
 | auth | `JWT_SECRET` | ✅ | Access Token 서명 키 |
-| auth | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_SECRET`, `JWT_REFRESH_EXPIRES_IN` | | auth 도메인 구현 시 사용 (아직 코드에서 읽지 않음) |
+| auth | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN` | | Access Token 만료 시간(기본 `1h`)과 Refresh 세션의 전체 유효 기간(기본 `7d`) |
+| auth | `JWT_REFRESH_SECRET` | | Refresh Token 서명 키 파생에 사용할 비밀값. 미설정 시 `JWT_SECRET`에서 용도를 분리한 키를 파생 |
 | fcm | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | ✅ | 개인 키의 줄바꿈은 `\n`으로 적고 따옴표로 감쌉니다. |
 | mail | `EMAIL_USER`, `EMAIL_PASSWORD` | ✅ | Gmail 앱 비밀번호 |
 | swagger | `SWAGGER_USER`, `SWAGGER_PASSWORD` | 운영만 ✅ | 운영에서 `/docs` Basic Auth 계정 |

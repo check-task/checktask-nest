@@ -140,12 +140,17 @@ export const ERROR_CODE = {
   TOKEN_NOT_FOUND: {
     status: HttpStatus.UNAUTHORIZED,
     errorCode: 'TOKEN_NOT_FOUND',
-    message: '요청 헤더(Header)에 인증 토큰이 존재하지 않음',
+    message: '요청의 인증 헤더 또는 쿠키에 인증 토큰이 존재하지 않음',
   },
   TOKEN_EXPIRED: {
     status: HttpStatus.UNAUTHORIZED,
     errorCode: 'TOKEN_EXPIRED',
     message: '제공된 인증 토큰의 유효 기간이 만료됨',
+  },
+  INVALID_REFRESH_TOKEN: {
+    status: HttpStatus.UNAUTHORIZED,
+    errorCode: 'INVALID_REFRESH_TOKEN',
+    message: 'Refresh Token이 누락되었거나 세션이 만료 또는 폐기됨',
   },
   INVALID_CREDENTIALS: {
     status: HttpStatus.UNAUTHORIZED,

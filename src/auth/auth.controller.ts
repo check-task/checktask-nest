@@ -1,85 +1,72 @@
 import {
   Body,
   Controller,
+  Header,
   HttpCode,
-  ParseFilePipeBuilder,
   Post,
+  Req,
+  Res,
   UploadedFile,
-  UseInterceptors,
-  ValidationPipe,
+  UseGuards,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ExtractJwt } from 'passport-jwt';
+import type { Request, Response } from 'express';
 import {
-  ApiBody,
-  ApiConsumes,
-  ApiExtraModels,
-  ApiOperation,
-  ApiTags,
-  getSchemaPath,
-} from '@nestjs/swagger';
+  extractAccessTokenCookie,
+  readCookie,
+} from '../common/auth/access-token-cookie';
 import { Public } from '../common/auth/decorators/public.decorator';
-import { BadRequestError } from '../common/response/error/custom.error';
-import { validationExceptionFactory } from '../common/response/error/validation-exception.factory';
+import {
+  assertCookieOrigin,
+  CookieOriginGuard,
+} from '../common/auth/guards/cookie-origin.guard';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import { SendSignupEmailDto, SignupDto, VerifyEmailDto } from './auth.dto';
+import {
+  clearAuthCookies,
+  REFRESH_TOKEN_COOKIE,
+  setAuthCookies,
+} from './auth-cookie';
+import { AuthTokenService } from './auth-token.service';
+import { SignupMultipart } from './auth.decorator';
+import {
+  AppRefreshResDto,
+  AppSigninResDto,
+  SendSignupEmailDto,
+  SigninReqDto,
+  SigninResDto,
+  VerifyEmailDto,
+} from './auth.dto';
+import {
+  type SigninBody,
+  type SignupBody,
+  signinBodyPipe,
+  signupBodyPipe,
+  signupProfileImagePipe,
+} from './auth.pipe';
 import { AuthService } from './auth.service';
 
+const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
+
 @ApiTags('Auth')
-@ApiExtraModels(SignupDto)
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly authTokens: AuthTokenService,
+  ) {}
 
   @Public()
   @Post('signup')
   @HttpCode(SUCCESS_CODE.CREATED.status)
   @ApiOperation({ summary: '자체 회원가입' })
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      allOf: [
-        { $ref: getSchemaPath(SignupDto) },
-        { properties: { profileImage: { type: 'string', format: 'binary' } } },
-      ],
-    },
-  })
-  @UseInterceptors(
-    FileInterceptor('profileImage', {
-      limits: { fileSize: 100 * 1024 * 1024 },
-    }),
-  )
+  @SignupMultipart()
   async signup(
-    @Body(
-      new ValidationPipe({
-        expectedType: SignupDto,
-        transform: true,
-        whitelist: true,
-        exceptionFactory: (errors) =>
-          new BadRequestError(
-            'INVALID_INPUT',
-            '입력값 형식이 올바르지 않습니다.',
-            validationExceptionFactory(errors).data,
-          ),
-      }),
-    )
-    body: unknown,
-    @UploadedFile(
-      new ParseFilePipeBuilder()
-        .addFileTypeValidator({
-          fileType: /^image\/(jpeg|png|gif|webp|heic|heif)$/,
-        })
-        .build({
-          fileIsRequired: false,
-          exceptionFactory: () =>
-            new BadRequestError(
-              'INVALID_INPUT',
-              '지원하는 프로필 이미지 형식이 아닙니다.',
-            ),
-        }),
-    )
+    @Body(signupBodyPipe) body: SignupBody,
+    @UploadedFile(signupProfileImagePipe)
     profileImage?: { buffer: Buffer; mimetype: string },
   ) {
-    await this.authService.signup(body as SignupDto, profileImage);
+    await this.authService.signup(body, profileImage);
     return { message: '회원가입이 완료되었습니다.', data: null };
   }
 
@@ -114,8 +101,114 @@ export class AuthController {
   @Post('check-email')
   @HttpCode(SUCCESS_CODE.OK.status)
   @ApiOperation({ summary: '이메일 중복 체크' })
-  async IsEmail(@Body() dto: SendSignupEmailDto) {
-    const result = await this.authService.IsEmail(dto.email);
+  async checkEmail(@Body() dto: SendSignupEmailDto) {
+    const result = await this.authService.checkEmail(dto.email);
     return { message: '이메일 중복 체크 성공', data: { isDuplicate: result } };
+  }
+
+  @Public()
+  @Post('signin')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '자체 로그인' })
+  @ApiBody({ type: SigninReqDto })
+  @UseGuards(CookieOriginGuard)
+  async loginByEmail(
+    @Body(signinBodyPipe) dto: SigninBody,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ message: string; data: SigninResDto }> {
+    const user = await this.authService.verifyEmailCredentials(
+      dto.email,
+      dto.password,
+    );
+    setAuthCookies(response, await this.authTokens.issueWeb(user.id));
+    return { message: '로그인이 완료되었습니다.', data: { user } };
+  }
+
+  @Public()
+  @Post('app/signin')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '모바일 자체 로그인' })
+  @ApiBody({ type: SigninReqDto })
+  async loginByEmailForApp(
+    @Body(signinBodyPipe) dto: SigninBody,
+  ): Promise<{ message: string; data: AppSigninResDto }> {
+    const user = await this.authService.verifyEmailCredentials(
+      dto.email,
+      dto.password,
+    );
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.issueApp(user.id);
+    return {
+      message: '앱 로그인이 완료되었습니다.',
+      data: { accessToken, refreshToken, accessTokenExpireIn, user },
+    };
+  }
+
+  @Public()
+  @Post('refresh')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '인증 토큰 재발급' })
+  @UseGuards(CookieOriginGuard)
+  async refresh(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const tokens = await this.authTokens.rotateWeb(
+      readCookie(request, REFRESH_TOKEN_COOKIE),
+    );
+    setAuthCookies(response, tokens);
+    return { message: '토큰이 재발급되었습니다.', data: null };
+  }
+
+  @Public()
+  @Post('app/refresh')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '모바일 인증 토큰 재발급' })
+  @ApiHeader({
+    name: 'Authorization',
+    required: true,
+    description: 'Bearer <Refresh Token>',
+  })
+  async refreshForApp(
+    @Req() request: Request,
+  ): Promise<{ message: string; data: AppRefreshResDto }> {
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.rotateApp(extractBearerToken(request));
+    return {
+      message: '토큰이 재발급되었습니다.',
+      data: { accessToken, refreshToken, accessTokenExpireIn },
+    };
+  }
+
+  @Public()
+  @Post('logout')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '웹·앱 통합 로그아웃' })
+  @ApiHeader({
+    name: 'Authorization',
+    required: false,
+    description: '앱: Bearer <Refresh Token>',
+  })
+  async logout(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const bearerToken = extractBearerToken(request);
+    const refreshCookie = readCookie(request, REFRESH_TOKEN_COOKIE);
+    if (bearerToken) {
+      await this.authTokens.revokeRefreshSession(bearerToken, 'app');
+    } else if (
+      request.headers.origin ||
+      refreshCookie ||
+      extractAccessTokenCookie(request)
+    ) {
+      assertCookieOrigin(request);
+      await this.authTokens.revokeRefreshSession(refreshCookie, 'web');
+      clearAuthCookies(response);
+    }
+    return { message: '로그아웃이 완료되었습니다.', data: null };
   }
 }
