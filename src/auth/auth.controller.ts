@@ -12,11 +12,21 @@ import {
 import { ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ExtractJwt } from 'passport-jwt';
 import type { Request, Response } from 'express';
-import { readCookie } from '../common/auth/access-token-cookie';
+import {
+  extractAccessTokenCookie,
+  readCookie,
+} from '../common/auth/access-token-cookie';
 import { Public } from '../common/auth/decorators/public.decorator';
-import { CookieOriginGuard } from '../common/auth/guards/cookie-origin.guard';
+import {
+  assertCookieOrigin,
+  CookieOriginGuard,
+} from '../common/auth/guards/cookie-origin.guard';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import { REFRESH_TOKEN_COOKIE, setAuthCookies } from './auth-cookie';
+import {
+  clearAuthCookies,
+  REFRESH_TOKEN_COOKIE,
+  setAuthCookies,
+} from './auth-cookie';
 import { AuthTokenService } from './auth-token.service';
 import { SignupMultipart } from './auth.decorator';
 import {
@@ -170,5 +180,35 @@ export class AuthController {
       message: '토큰이 재발급되었습니다.',
       data: { accessToken, refreshToken, accessTokenExpireIn },
     };
+  }
+
+  @Public()
+  @Post('logout')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '웹·앱 통합 로그아웃' })
+  @ApiHeader({
+    name: 'Authorization',
+    required: false,
+    description: '앱: Bearer <Refresh Token>',
+  })
+  async logout(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const bearerToken = extractBearerToken(request);
+    const refreshCookie = readCookie(request, REFRESH_TOKEN_COOKIE);
+    if (bearerToken) {
+      await this.authTokens.revokeRefreshSession(bearerToken, 'app');
+    } else if (
+      request.headers.origin ||
+      refreshCookie ||
+      extractAccessTokenCookie(request)
+    ) {
+      assertCookieOrigin(request);
+      await this.authTokens.revokeRefreshSession(refreshCookie, 'web');
+      clearAuthCookies(response);
+    }
+    return { message: '로그아웃이 완료되었습니다.', data: null };
   }
 }

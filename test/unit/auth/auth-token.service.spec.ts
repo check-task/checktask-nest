@@ -124,4 +124,20 @@ describe('AuthTokenService', () => {
     }
     await expect(service.rotateWeb(web.refreshToken)).resolves.toBeDefined();
   });
+
+  it('로그아웃한 세션만 폐기하며 같은 로그아웃 요청을 반복할 수 있다', async () => {
+    const web = await service.issueWeb(42);
+    const app = await service.issueApp(42);
+
+    await service.revokeRefreshSession(web.refreshToken, 'app');
+    await service.revokeRefreshSession(web.accessToken, 'web');
+    expect(redis.del).not.toHaveBeenCalled();
+
+    await service.revokeRefreshSession(web.refreshToken, 'web');
+    await service.revokeRefreshSession(web.refreshToken, 'web');
+    await expect(service.rotateWeb(web.refreshToken)).rejects.toMatchObject({
+      errorCode: 'INVALID_REFRESH_TOKEN',
+    });
+    await expect(service.rotateApp(app.refreshToken)).resolves.toBeDefined();
+  });
 });

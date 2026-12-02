@@ -76,6 +76,8 @@ Access Token **검증**만 담당합니다. 발급(로그인·재발급)은 `aut
 
 앱은 `POST /api/v1/auth/app/refresh`에 `Authorization: Bearer <Refresh Token>`을 보내며 요청 본문은 비워 둡니다. 응답 JSON의 `data`에 `accessToken`, `refreshToken`, `accessTokenExpireIn`(초)이 들어갑니다. 갱신에 성공하면 앱은 저장한 두 토큰을 함께 교체합니다.
 
+웹과 앱은 `POST /api/v1/auth/logout`을 사용하고 요청 본문은 비워 둡니다. 웹은 쿠키를 포함해 호출하며, 서버는 Origin을 검사하고 인증 쿠키 두 개를 만료시킵니다. 앱은 Bearer 헤더로 앱 Refresh Token을 보내고 성공 응답을 받으면 기기에 저장한 두 토큰을 삭제합니다. 서버는 해당 Redis 세션을 폐기합니다. 이미 발급된 Access Token의 서버 유효 기간은 토큰의 만료 시각까지입니다.
+
 ---
 
 ## config

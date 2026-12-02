@@ -7,6 +7,11 @@ import type { AuthTokenService } from './auth-token.service';
 
 export const REFRESH_TOKEN_COOKIE = '__Host-refresh_token';
 
+export function clearAuthCookies(response: Response): void {
+  response.clearCookie(ACCESS_TOKEN_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
+  response.clearCookie(REFRESH_TOKEN_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
+}
+
 export function setAuthCookies(
   response: Response,
   tokens: Awaited<ReturnType<AuthTokenService['rotateWeb']>>,

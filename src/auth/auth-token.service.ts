@@ -98,9 +98,16 @@ export class AuthTokenService {
     return this.rotate(token, 'app');
   }
 
+  async revokeRefreshSession(token: string | null, channel: AuthChannel) {
+    const payload = await this.verifyRefresh(token);
+    if (payload?.channel === channel) {
+      await this.redis.del(this.sessionKey(payload.sessionId));
+    }
+  }
+
   private async rotate(token: string | null, channel: AuthChannel) {
     const payload = await this.verifyRefresh(token);
-    if (payload.channel !== channel) throw this.invalidRefresh();
+    if (payload?.channel !== channel) throw this.invalidRefresh();
     const { userId, sessionId, jti, exp } = payload;
     const sessionKey = this.sessionKey(sessionId);
     const userExists = await this.users.existsBy({
@@ -148,15 +155,17 @@ export class AuthTokenService {
     return this.jwt.signAsync(payload, { expiresIn: this.accessExpiry });
   }
 
-  private async verifyRefresh(token: string | null): Promise<RefreshPayload> {
-    if (!token) throw this.invalidRefresh();
+  private async verifyRefresh(
+    token: string | null,
+  ): Promise<RefreshPayload | null> {
+    if (!token) return null;
     try {
       return await this.jwt.verifyAsync<RefreshPayload>(token, {
         secret: this.refreshSecret,
         algorithms: ['HS256'],
       });
     } catch {
-      throw this.invalidRefresh();
+      return null;
     }
   }
 
