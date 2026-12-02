@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Header,
   HttpCode,
   Post,
   Req,
@@ -8,7 +9,8 @@ import {
   UploadedFile,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ExtractJwt } from 'passport-jwt';
 import type { Request, Response } from 'express';
 import { readCookie } from '../common/auth/access-token-cookie';
 import { Public } from '../common/auth/decorators/public.decorator';
@@ -18,6 +20,8 @@ import { REFRESH_TOKEN_COOKIE, setAuthCookies } from './auth-cookie';
 import { AuthTokenService } from './auth-token.service';
 import { SignupMultipart } from './auth.decorator';
 import {
+  AppRefreshResDto,
+  AppSigninResDto,
   SendSignupEmailDto,
   SigninReqDto,
   SigninResDto,
@@ -31,6 +35,8 @@ import {
   signupProfileImagePipe,
 } from './auth.pipe';
 import { AuthService } from './auth.service';
+
+const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -100,12 +106,33 @@ export class AuthController {
     @Body(signinBodyPipe) dto: SigninBody,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ message: string; data: SigninResDto }> {
-    const { tokens, user } = await this.authService.loginByEmail(
+    const user = await this.authService.verifyEmailCredentials(
       dto.email,
       dto.password,
     );
-    setAuthCookies(response, tokens);
+    setAuthCookies(response, await this.authTokens.issueWeb(user.id));
     return { message: '로그인이 완료되었습니다.', data: { user } };
+  }
+
+  @Public()
+  @Post('app/signin')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '모바일 자체 로그인' })
+  @ApiBody({ type: SigninReqDto })
+  async loginByEmailForApp(
+    @Body(signinBodyPipe) dto: SigninBody,
+  ): Promise<{ message: string; data: AppSigninResDto }> {
+    const user = await this.authService.verifyEmailCredentials(
+      dto.email,
+      dto.password,
+    );
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.issueApp(user.id);
+    return {
+      message: '앱 로그인이 완료되었습니다.',
+      data: { accessToken, refreshToken, accessTokenExpireIn, user },
+    };
   }
 
   @Public()
@@ -117,10 +144,31 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const tokens = await this.authTokens.rotate(
+    const tokens = await this.authTokens.rotateWeb(
       readCookie(request, REFRESH_TOKEN_COOKIE),
     );
     setAuthCookies(response, tokens);
     return { message: '토큰이 재발급되었습니다.', data: null };
+  }
+
+  @Public()
+  @Post('app/refresh')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '모바일 인증 토큰 재발급' })
+  @ApiHeader({
+    name: 'Authorization',
+    required: true,
+    description: 'Bearer <Refresh Token>',
+  })
+  async refreshForApp(
+    @Req() request: Request,
+  ): Promise<{ message: string; data: AppRefreshResDto }> {
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.rotateApp(extractBearerToken(request));
+    return {
+      message: '토큰이 재발급되었습니다.',
+      data: { accessToken, refreshToken, accessTokenExpireIn },
+    };
   }
 }

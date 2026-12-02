@@ -2,13 +2,11 @@ import { ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
-import { ExtractJwt } from 'passport-jwt';
 import { UnauthorizedError } from '../../response/error/custom.error';
-import { extractAccessTokenCookie } from '../access-token-cookie';
+import { readAccessCredential } from '../strategies/jwt.strategy';
 import { assertCookieOrigin } from './cookie-origin.guard';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 //전역 인증 가드. @Public() 라우트는 인증을 건너뛴다.
 //검사를 할 지 말 지 결정한다.
@@ -28,8 +26,7 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     const request = context.switchToHttp().getRequest<Request>();
     if (
       !SAFE_METHODS.has(request.method) &&
-      !extractBearerToken(request) &&
-      extractAccessTokenCookie(request)
+      readAccessCredential(request)?.channel === 'web'
     ) {
       assertCookieOrigin(request);
     }

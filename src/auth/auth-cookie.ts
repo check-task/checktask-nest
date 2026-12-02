@@ -9,7 +9,7 @@ export const REFRESH_TOKEN_COOKIE = '__Host-refresh_token';
 
 export function setAuthCookies(
   response: Response,
-  tokens: Awaited<ReturnType<AuthTokenService['issue']>>,
+  tokens: Awaited<ReturnType<AuthTokenService['rotateWeb']>>,
 ): void {
   response.setHeader('Cache-Control', 'no-store');
   response.cookie(

@@ -5,7 +5,6 @@ import { compare } from 'bcrypt';
 import { DataSource } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../../../src/auth/auth.service';
-import { AuthTokenService } from '../../../src/auth/auth-token.service';
 import { MailService } from '../../../src/common/mail/mail.service';
 import { RedisService } from '../../../src/common/redis/redis.service';
 import { S3Service } from '../../../src/common/s3/s3.service';
@@ -49,7 +48,6 @@ describe('AuthService.signup', () => {
         { provide: RedisService, useValue: redis },
         { provide: MailService, useValue: {} },
         { provide: S3Service, useValue: s3 },
-        { provide: AuthTokenService, useValue: {} },
         { provide: DataSource, useValue: { transaction } },
         { provide: getRepositoryToken(User), useValue: {} },
       ],

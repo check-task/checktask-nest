@@ -76,3 +76,19 @@ export class SigninResDto {
   @ApiProperty({ type: SigninUserDto })
   user: SigninUserDto;
 }
+
+export class AppRefreshResDto {
+  @ApiProperty()
+  accessToken: string;
+
+  @ApiProperty()
+  refreshToken: string;
+
+  @ApiProperty({ example: 3600, description: 'Access Token 유효 기간(초)' })
+  accessTokenExpireIn: number;
+}
+
+export class AppSigninResDto extends AppRefreshResDto {
+  @ApiProperty({ type: SigninUserDto })
+  user: SigninUserDto;
+}

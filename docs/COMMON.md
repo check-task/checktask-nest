@@ -67,12 +67,14 @@ Access Token **검증**만 담당합니다. 발급(로그인·재발급)은 `aut
 | `@CurrentUser()` | `request.user`(`UserPayload = { id: number }`)를 꺼냅니다. |
 | `@Public()` | 인증 없이 열어둘 라우트에 붙입니다. |
 
-- **`AccessTokenPayload`** (`jwt.strategy.ts`): `{ id: number, provider: Provider | null, providerId: string | null }`. 레거시(`checktask-back`)와 같은 형태라 기존 토큰도 그대로 검증되며, `auth` 도메인에서 토큰을 발급할 때도 이 타입을 씁니다. 소셜 로그인이 아니면 `provider`·`providerId`는 `null`입니다.
+- Access Token과 Refresh Token은 발급 경로를 `channel`로 서명합니다. 웹 Access Token은 쿠키에서, 앱 Access Token은 Bearer 헤더에서 검증합니다. 웹 갱신 API는 웹 Refresh Token만 받습니다. `channel` 도입 전에 발급한 토큰은 다시 로그인해 교체해야 합니다.
 - 컨트롤러에서 쓰는 규칙은 [ARCHITECTURE Controller](ARCHITECTURE.md#controller)를 따릅니다.
 
 `POST /api/v1/auth/signin`과 `POST /api/v1/auth/refresh`는 Access Token과 Refresh Token을 `HttpOnly; Secure; SameSite=Lax` 쿠키로 전달합니다. 프론트는 교차 출처 호출에 `credentials: 'include'`를 사용하며, 갱신 요청 본문은 비워 둡니다. 서버는 로그인·갱신과 쿠키 인증을 사용하는 상태 변경 요청의 `Origin`이 허용 목록과 정확히 일치하는지 검사합니다.
 
 갱신 시 Redis에서 현재 Refresh Token을 원자적으로 교체합니다. 같은 세션의 사용된 토큰이 다시 들어오면 그 세션의 이후 갱신을 차단하고 `401 INVALID_REFRESH_TOKEN`을 반환합니다. 클라이언트는 동시 갱신을 피하고 이 응답을 받으면 다시 로그인합니다. 이미 발급된 Access Token은 자체 만료 시각까지 유효합니다.
+
+앱은 `POST /api/v1/auth/app/refresh`에 `Authorization: Bearer <Refresh Token>`을 보내며 요청 본문은 비워 둡니다. 응답 JSON의 `data`에 `accessToken`, `refreshToken`, `accessTokenExpireIn`(초)이 들어갑니다. 갱신에 성공하면 앱은 저장한 두 토큰을 함께 교체합니다.
 
 ---
 

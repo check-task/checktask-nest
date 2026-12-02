@@ -45,39 +45,83 @@ describe('AuthTokenService', () => {
   });
 
   it('갱신 시 토큰을 교체하되 세션 만료 시각은 유지한다', async () => {
-    const initial = await service.issue(42);
-    const next = await service.rotate(initial.refreshToken);
+    const initial = await service.issueWeb(42);
+    expect(initial.accessTokenExpireIn).toBe(3600);
+    const next = await service.rotateWeb(initial.refreshToken);
 
     expect(next.refreshToken).not.toBe(initial.refreshToken);
     expect(next.refreshExpiresAt).toEqual(initial.refreshExpiresAt);
-    expect(await jwt.verifyAsync(next.accessToken)).toMatchObject({ id: 42 });
+    expect(await jwt.verifyAsync(next.accessToken)).toMatchObject({
+      id: 42,
+      channel: 'web',
+    });
     await expect(jwt.verifyAsync(next.refreshToken)).rejects.toThrow();
   });
 
   it('동시 갱신은 한 번만 성공하며 재사용이 감지되면 후속 토큰도 폐기한다', async () => {
-    const initial = await service.issue(42);
+    const initial = await service.issueWeb(42);
     const results = await Promise.allSettled([
-      service.rotate(initial.refreshToken),
-      service.rotate(initial.refreshToken),
+      service.rotateWeb(initial.refreshToken),
+      service.rotateWeb(initial.refreshToken),
     ]);
     const successful = results.filter(
       (result) => result.status === 'fulfilled',
     );
     expect(successful).toHaveLength(1);
     await expect(
-      service.rotate(successful[0].value.refreshToken),
+      service.rotateWeb(successful[0].value.refreshToken),
     ).rejects.toMatchObject({
       errorCode: 'INVALID_REFRESH_TOKEN',
     });
   });
 
   it('Access Token으로 재발급을 요청해도 세션 상태를 변경하지 않는다', async () => {
-    const initial = await service.issue(42);
+    const initial = await service.issueWeb(42);
 
-    await expect(service.rotate(initial.accessToken)).rejects.toMatchObject({
+    await expect(service.rotateWeb(initial.accessToken)).rejects.toMatchObject({
       errorCode: 'INVALID_REFRESH_TOKEN',
     });
     expect(redis.eval).not.toHaveBeenCalled();
-    await expect(service.rotate(initial.refreshToken)).resolves.toBeDefined();
+    await expect(
+      service.rotateWeb(initial.refreshToken),
+    ).resolves.toBeDefined();
+  });
+
+  it('앱 토큰의 웹 갱신을 거부하고 두 세션을 독립적으로 유지한다', async () => {
+    const web = await service.issueWeb(42);
+    const app = await service.issueApp(42);
+    await expect(service.rotateWeb(app.refreshToken)).rejects.toMatchObject({
+      errorCode: 'INVALID_REFRESH_TOKEN',
+    });
+    expect(redis.eval).not.toHaveBeenCalled();
+    await expect(service.rotateWeb(web.refreshToken)).resolves.toBeDefined();
+    expect(await jwt.verifyAsync(app.accessToken)).toMatchObject({
+      channel: 'app',
+    });
+    const { sessionId, jti } = jwt.decode(app.refreshToken);
+    expect(sessions.get(`refresh_session:${sessionId}`)).toBe(jti);
+    const nextApp = await service.rotateApp(app.refreshToken);
+    expect(nextApp.refreshToken).not.toBe(app.refreshToken);
+    expect(nextApp.accessTokenExpireIn).toBe(3600);
+    expect(nextApp.refreshExpiresAt).toEqual(app.refreshExpiresAt);
+    expect(await jwt.verifyAsync(nextApp.accessToken)).toMatchObject({
+      channel: 'app',
+    });
+  });
+
+  it('앱 재발급에서 웹 토큰을 거부하고 앱 토큰의 재사용을 감지한다', async () => {
+    const web = await service.issueWeb(42);
+    const app = await service.issueApp(42);
+    await expect(service.rotateApp(web.refreshToken)).rejects.toMatchObject({
+      errorCode: 'INVALID_REFRESH_TOKEN',
+    });
+    expect(redis.eval).not.toHaveBeenCalled();
+    const next = await service.rotateApp(app.refreshToken);
+    for (const token of [app.refreshToken, next.refreshToken]) {
+      await expect(service.rotateApp(token)).rejects.toMatchObject({
+        errorCode: 'INVALID_REFRESH_TOKEN',
+      });
+    }
+    await expect(service.rotateWeb(web.refreshToken)).resolves.toBeDefined();
   });
 });

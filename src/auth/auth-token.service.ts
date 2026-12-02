@@ -4,7 +4,10 @@ import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID } from 'node:crypto';
 import { IsNull, Repository } from 'typeorm';
-import type { AccessTokenPayload } from '../common/auth/strategies/jwt.strategy';
+import type {
+  AccessTokenPayload,
+  AuthChannel,
+} from '../common/auth/strategies/jwt.strategy';
 import { RedisService } from '../common/redis/redis.service';
 import { UnauthorizedError } from '../common/response/error/custom.error';
 import { User } from '../users/entities/user.entity';
@@ -23,6 +26,7 @@ return 1
 
 interface RefreshPayload {
   userId: number;
+  channel: AuthChannel;
   sessionId: string;
   jti: string;
   exp: number;
@@ -52,30 +56,52 @@ export class AuthTokenService {
       .digest();
   }
 
-  async issue(userId: number) {
+  issueWeb(userId: number) {
+    return this.issue(userId, 'web');
+  }
+
+  issueApp(userId: number) {
+    return this.issue(userId, 'app');
+  }
+
+  private async issue(userId: number, channel: AuthChannel) {
     const sessionId = randomUUID();
     const jti = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
-      this.signAccess(userId),
+      this.signAccess(userId, channel),
       this.jwt.signAsync(
-        { userId, sessionId, jti },
+        { userId, channel, sessionId, jti },
         { secret: this.refreshSecret, expiresIn: this.refreshExpiry },
       ),
     ]);
     const { exp } = this.jwt.decode<RefreshPayload>(refreshToken);
+    const accessTimes = this.jwt.decode<{ iat: number; exp: number }>(
+      accessToken,
+    );
     const ttl = exp - Math.floor(Date.now() / 1000);
     if (ttl <= 0)
       throw new Error('Refresh Token 만료 시간은 0초보다 커야 합니다.');
     await this.redis.set(this.sessionKey(sessionId), jti, ttl);
     return {
       accessToken,
+      accessTokenExpireIn: accessTimes.exp - accessTimes.iat,
       refreshToken,
       refreshExpiresAt: new Date(exp * 1000),
     };
   }
 
-  async rotate(token: string | null) {
-    const { userId, sessionId, jti, exp } = await this.verifyRefresh(token);
+  rotateWeb(token: string | null) {
+    return this.rotate(token, 'web');
+  }
+
+  rotateApp(token: string | null) {
+    return this.rotate(token, 'app');
+  }
+
+  private async rotate(token: string | null, channel: AuthChannel) {
+    const payload = await this.verifyRefresh(token);
+    if (payload.channel !== channel) throw this.invalidRefresh();
+    const { userId, sessionId, jti, exp } = payload;
     const sessionKey = this.sessionKey(sessionId);
     const userExists = await this.users.existsBy({
       id: userId,
@@ -88,9 +114,9 @@ export class AuthTokenService {
 
     const nextJti = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
-      this.signAccess(userId),
+      this.signAccess(userId, channel),
       this.jwt.signAsync(
-        { userId, sessionId, jti: nextJti, exp },
+        { userId, channel, sessionId, jti: nextJti, exp },
         { secret: this.refreshSecret },
       ),
     ]);
@@ -101,16 +127,21 @@ export class AuthTokenService {
     );
     if (rotated !== 1) throw this.invalidRefresh();
 
+    const accessTimes = this.jwt.decode<{ iat: number; exp: number }>(
+      accessToken,
+    );
     return {
       accessToken,
+      accessTokenExpireIn: accessTimes.exp - accessTimes.iat,
       refreshToken,
       refreshExpiresAt: new Date(exp * 1000),
     };
   }
 
-  private signAccess(id: number) {
+  private signAccess(id: number, channel: AuthChannel) {
     const payload: AccessTokenPayload = {
       id,
+      channel,
       provider: null,
       providerId: null,
     };
