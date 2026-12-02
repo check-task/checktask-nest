@@ -4,6 +4,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Provider } from '../../enums';
 import { UnauthorizedError } from '../../response/error/custom.error';
+import { extractAccessTokenCookie } from '../access-token-cookie';
 import { UserPayload } from '../decorators/current-user.decorator';
 
 /**
@@ -21,7 +22,10 @@ export interface AccessTokenPayload {
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(config: ConfigService) {
     super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      jwtFromRequest: ExtractJwt.fromExtractors([
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
+        extractAccessTokenCookie,
+      ]),
       secretOrKey: config.getOrThrow<string>('JWT_SECRET'),
     });
   }

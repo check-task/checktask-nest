@@ -1,7 +1,14 @@
 import { ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
+import type { Request } from 'express';
+import { ExtractJwt } from 'passport-jwt';
 import { UnauthorizedError } from '../../response/error/custom.error';
+import { extractAccessTokenCookie } from '../access-token-cookie';
+import { assertCookieOrigin } from './cookie-origin.guard';
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 //전역 인증 가드. @Public() 라우트는 인증을 건너뛴다.
 //검사를 할 지 말 지 결정한다.
@@ -16,12 +23,22 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       context.getHandler(),
       context.getClass(),
     ]);
-    return isPublic ? true : super.canActivate(context);
+    if (isPublic) return true;
+
+    const request = context.switchToHttp().getRequest<Request>();
+    if (
+      !SAFE_METHODS.has(request.method) &&
+      !extractBearerToken(request) &&
+      extractAccessTokenCookie(request)
+    ) {
+      assertCookieOrigin(request);
+    }
+    return super.canActivate(context);
   }
 
   /**
    * 토큰 검증 실패 원인(info)에 따라 errorCode를 나눠서 던진다.
-   * @throws UnauthorizedError(TOKEN_NOT_FOUND) - Authorization 헤더에 토큰이 없을 때
+   * @throws UnauthorizedError(TOKEN_NOT_FOUND) - 헤더와 쿠키에 토큰이 없을 때
    * @throws UnauthorizedError(TOKEN_EXPIRED) - 토큰이 만료됐을 때
    * @throws UnauthorizedError(UNAUTHORIZED) - 서명 불일치·형식 오류 등 그 외 검증 실패
    */

@@ -1,9 +1,28 @@
-import { Body, Controller, HttpCode, Post, UploadedFile } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  Post,
+  Req,
+  Res,
+  UploadedFile,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { readCookie } from '../common/auth/access-token-cookie';
 import { Public } from '../common/auth/decorators/public.decorator';
+import { CookieOriginGuard } from '../common/auth/guards/cookie-origin.guard';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
+import { REFRESH_TOKEN_COOKIE, setAuthCookies } from './auth-cookie';
+import { AuthTokenService } from './auth-token.service';
 import { SignupMultipart } from './auth.decorator';
-import { SendSignupEmailDto, SigninReqDto, VerifyEmailDto } from './auth.dto';
+import {
+  SendSignupEmailDto,
+  SigninReqDto,
+  SigninResDto,
+  VerifyEmailDto,
+} from './auth.dto';
 import {
   type SigninBody,
   type SignupBody,
@@ -16,7 +35,10 @@ import { AuthService } from './auth.service';
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly authTokens: AuthTokenService,
+  ) {}
 
   @Public()
   @Post('signup')
@@ -73,8 +95,32 @@ export class AuthController {
   @HttpCode(SUCCESS_CODE.OK.status)
   @ApiOperation({ summary: '자체 로그인' })
   @ApiBody({ type: SigninReqDto })
-  async loginByEmail(@Body(signinBodyPipe) dto: SigninBody) {
-    const result = await this.authService.loginByEmail(dto.email, dto.password);
-    return { message: '로그인이 완료되었습니다.', data: result };
+  @UseGuards(CookieOriginGuard)
+  async loginByEmail(
+    @Body(signinBodyPipe) dto: SigninBody,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ message: string; data: SigninResDto }> {
+    const { tokens, user } = await this.authService.loginByEmail(
+      dto.email,
+      dto.password,
+    );
+    setAuthCookies(response, tokens);
+    return { message: '로그인이 완료되었습니다.', data: { user } };
+  }
+
+  @Public()
+  @Post('refresh')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '인증 토큰 재발급' })
+  @UseGuards(CookieOriginGuard)
+  async refresh(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const tokens = await this.authTokens.rotate(
+      readCookie(request, REFRESH_TOKEN_COOKIE),
+    );
+    setAuthCookies(response, tokens);
+    return { message: '토큰이 재발급되었습니다.', data: null };
   }
 }

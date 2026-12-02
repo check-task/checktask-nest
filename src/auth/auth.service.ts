@@ -1,11 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { compare, hash } from 'bcrypt';
 import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
-import type { AccessTokenPayload } from '../common/auth/strategies/jwt.strategy';
 import { MailService } from '../common/mail/mail.service';
 import { RedisService } from '../common/redis/redis.service';
 import { S3Service } from '../common/s3/s3.service';
@@ -25,7 +23,8 @@ import {
   RESERVE_SIGNUP_EMAIL,
   VERIFY_SIGNUP_EMAIL,
 } from './auth-email.script';
-import { SigninResDto, SignupDto } from './auth.dto';
+import { AuthTokenService } from './auth-token.service';
+import { SignupDto } from './auth.dto';
 
 const CODE_VALIDITY_SECONDS = 120; // 발급 후 인증에 사용할 수 있는 시간
 const CODE_RETENTION_SECONDS = 600; // 미사용 코드를 만료 판정용으로 보관하는 최대 시간
@@ -46,7 +45,7 @@ export class AuthService {
     private readonly redisService: RedisService,
     private readonly mailService: MailService,
     private readonly s3Service: S3Service,
-    private readonly jwtService: JwtService,
+    private readonly authTokens: AuthTokenService,
     config: ConfigService,
   ) {
     this.codeSecret = config.getOrThrow<string>('JWT_SECRET');
@@ -322,10 +321,10 @@ export class AuthService {
   }
 
   /**
-   * 자체 가입 계정의 비밀번호를 확인하고 Access Token을 발급한다.
+   * 자체 가입 계정의 비밀번호를 확인하고 인증 세션을 시작한다.
    * @throws UnauthorizedError 계정 또는 비밀번호가 유효하지 않을 때
    */
-  async loginByEmail(email: string, password: string): Promise<SigninResDto> {
+  async loginByEmail(email: string, password: string) {
     const user = await this.userRepository
       .createQueryBuilder('user')
       .select(['user.id', 'user.email', 'user.nickname', 'user.provider'])
@@ -333,25 +332,12 @@ export class AuthService {
       .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
       .getOne();
 
-    if (
-      !user?.password ||
-      user.provider !== null ||
-      !(await compare(password, user.password))
-    ) {
-      throw new UnauthorizedError(
-        'INVALID_CREDENTIALS',
-        '이메일 또는 비밀번호가 올바르지 않습니다.',
-      );
+    if ( !user?.password || user.provider !== null || !(await compare(password, user.password))) {
+      throw new UnauthorizedError( 'INVALID_CREDENTIALS', '이메일 또는 비밀번호가 올바르지 않습니다.' );
     }
 
-    const payload: AccessTokenPayload = {
-      id: user.id,
-      provider: null,
-      providerId: null,
-    };
-    const accessToken = await this.jwtService.signAsync(payload);
     return {
-      accessToken,
+      tokens: await this.authTokens.issue(user.id),
       user: { id: user.id, email: user.email, nickname: user.nickname },
     };
   }

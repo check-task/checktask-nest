@@ -73,9 +73,6 @@ export class SigninUserDto {
 }
 
 export class SigninResDto {
-  @ApiProperty()
-  accessToken: string;
-
   @ApiProperty({ type: SigninUserDto })
   user: SigninUserDto;
 }

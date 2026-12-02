@@ -1,6 +1,43 @@
+import type { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ACCESS_TOKEN_COOKIE } from '../../../../../src/common/auth/access-token-cookie';
+import { CookieOriginGuard } from '../../../../../src/common/auth/guards/cookie-origin.guard';
 import { UnauthorizedError } from '../../../../../src/common/response/error/custom.error';
 import { JwtAuthGuard } from '../../../../../src/common/auth/guards/jwt-auth.guard';
+
+describe('쿠키 인증 요청 출처 검증', () => {
+  function context(origin?: string): ExecutionContext {
+    return {
+      getHandler: () => context,
+      getClass: () => JwtAuthGuard,
+      switchToHttp: () => ({
+        getRequest: () => ({
+          method: 'POST',
+          headers: { origin, cookie: `${ACCESS_TOKEN_COOKIE}=token` },
+        }),
+      }),
+    } as ExecutionContext;
+  }
+
+  it('프론트 출처의 로그인을 허용한다', () => {
+    const guard = new CookieOriginGuard();
+    expect(guard.canActivate(context('https://checktask.kr'))).toBe(true);
+  });
+
+  it.each([undefined, 'null', 'https://untrusted.checktask.kr'])(
+    '허용되지 않은 출처 %s의 로그인과 쿠키 인증 POST를 거부한다',
+    (origin) => {
+      const loginGuard = new CookieOriginGuard();
+      const jwtGuard = new JwtAuthGuard(new Reflector());
+      expect(() => loginGuard.canActivate(context(origin))).toThrow(
+        '허용되지 않은 요청 출처입니다.',
+      );
+      expect(() => jwtGuard.canActivate(context(origin))).toThrow(
+        '허용되지 않은 요청 출처입니다.',
+      );
+    },
+  );
+});
 
 describe('JwtAuthGuard.handleRequest', () => {
   const guard = new JwtAuthGuard(new Reflector());
