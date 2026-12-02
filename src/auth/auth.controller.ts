@@ -1,31 +1,19 @@
-import {
-  Body,
-  Controller,
-  HttpCode,
-  ParseFilePipeBuilder,
-  Post,
-  UploadedFile,
-  UseInterceptors,
-  ValidationPipe,
-} from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import {
-  ApiBody,
-  ApiConsumes,
-  ApiExtraModels,
-  ApiOperation,
-  ApiTags,
-  getSchemaPath,
-} from '@nestjs/swagger';
+import { Body, Controller, HttpCode, Post, UploadedFile } from '@nestjs/common';
+import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../common/auth/decorators/public.decorator';
-import { BadRequestError } from '../common/response/error/custom.error';
-import { validationExceptionFactory } from '../common/response/error/validation-exception.factory';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import { SendSignupEmailDto, SignupDto, VerifyEmailDto } from './auth.dto';
+import { SignupMultipart } from './auth.decorator';
+import { SendSignupEmailDto, SigninReqDto, VerifyEmailDto } from './auth.dto';
+import {
+  type SigninBody,
+  type SignupBody,
+  signinBodyPipe,
+  signupBodyPipe,
+  signupProfileImagePipe,
+} from './auth.pipe';
 import { AuthService } from './auth.service';
 
 @ApiTags('Auth')
-@ApiExtraModels(SignupDto)
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -34,52 +22,13 @@ export class AuthController {
   @Post('signup')
   @HttpCode(SUCCESS_CODE.CREATED.status)
   @ApiOperation({ summary: '자체 회원가입' })
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      allOf: [
-        { $ref: getSchemaPath(SignupDto) },
-        { properties: { profileImage: { type: 'string', format: 'binary' } } },
-      ],
-    },
-  })
-  @UseInterceptors(
-    FileInterceptor('profileImage', {
-      limits: { fileSize: 100 * 1024 * 1024 },
-    }),
-  )
+  @SignupMultipart()
   async signup(
-    @Body(
-      new ValidationPipe({
-        expectedType: SignupDto,
-        transform: true,
-        whitelist: true,
-        exceptionFactory: (errors) =>
-          new BadRequestError(
-            'INVALID_INPUT',
-            '입력값 형식이 올바르지 않습니다.',
-            validationExceptionFactory(errors).data,
-          ),
-      }),
-    )
-    body: unknown,
-    @UploadedFile(
-      new ParseFilePipeBuilder()
-        .addFileTypeValidator({
-          fileType: /^image\/(jpeg|png|gif|webp|heic|heif)$/,
-        })
-        .build({
-          fileIsRequired: false,
-          exceptionFactory: () =>
-            new BadRequestError(
-              'INVALID_INPUT',
-              '지원하는 프로필 이미지 형식이 아닙니다.',
-            ),
-        }),
-    )
+    @Body(signupBodyPipe) body: SignupBody,
+    @UploadedFile(signupProfileImagePipe)
     profileImage?: { buffer: Buffer; mimetype: string },
   ) {
-    await this.authService.signup(body as SignupDto, profileImage);
+    await this.authService.signup(body, profileImage);
     return { message: '회원가입이 완료되었습니다.', data: null };
   }
 
@@ -114,8 +63,18 @@ export class AuthController {
   @Post('check-email')
   @HttpCode(SUCCESS_CODE.OK.status)
   @ApiOperation({ summary: '이메일 중복 체크' })
-  async IsEmail(@Body() dto: SendSignupEmailDto) {
-    const result = await this.authService.IsEmail(dto.email);
+  async checkEmail(@Body() dto: SendSignupEmailDto) {
+    const result = await this.authService.checkEmail(dto.email);
     return { message: '이메일 중복 체크 성공', data: { isDuplicate: result } };
+  }
+
+  @Public()
+  @Post('signin')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '자체 로그인' })
+  @ApiBody({ type: SigninReqDto })
+  async loginByEmail(@Body(signinBodyPipe) dto: SigninBody) {
+    const result = await this.authService.loginByEmail(dto.email, dto.password);
+    return { message: '로그인이 완료되었습니다.', data: result };
   }
 }

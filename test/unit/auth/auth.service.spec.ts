@@ -1,7 +1,9 @@
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { compare } from 'bcrypt';
+import { DataSource } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../../../src/auth/auth.service';
 import { MailService } from '../../../src/common/mail/mail.service';
@@ -47,14 +49,13 @@ describe('AuthService.signup', () => {
         { provide: RedisService, useValue: redis },
         { provide: MailService, useValue: {} },
         { provide: S3Service, useValue: s3 },
-        {
-          provide: getRepositoryToken(User),
-          useValue: { manager: { transaction } },
-        },
+        { provide: JwtService, useValue: {} },
+        { provide: DataSource, useValue: { transaction } },
+        { provide: getRepositoryToken(User), useValue: {} },
       ],
     }).compile();
     service = module.get(AuthService);
-    vi.spyOn(service, 'IsEmail').mockResolvedValue(false);
+    vi.spyOn(service, 'checkEmail').mockResolvedValue(false);
   });
 
   it('인증이 완료되지 않았으면 계정을 생성하지 않는다', async () => {

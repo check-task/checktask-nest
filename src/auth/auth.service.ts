@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
-import { hash } from 'bcrypt';
+import { compare, hash } from 'bcrypt';
 import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
-import { QueryFailedError, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import type { AccessTokenPayload } from '../common/auth/strategies/jwt.strategy';
 import { MailService } from '../common/mail/mail.service';
 import { RedisService } from '../common/redis/redis.service';
 import { S3Service } from '../common/s3/s3.service';
@@ -11,6 +13,7 @@ import {
   BadRequestError,
   InternalServerError,
   TooManyRequestsError,
+  UnauthorizedError,
 } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
 import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
@@ -22,7 +25,7 @@ import {
   RESERVE_SIGNUP_EMAIL,
   VERIFY_SIGNUP_EMAIL,
 } from './auth-email.script';
-import { SignupDto } from './auth.dto';
+import { SigninResDto, SignupDto } from './auth.dto';
 
 const CODE_VALIDITY_SECONDS = 120; // 발급 후 인증에 사용할 수 있는 시간
 const CODE_RETENTION_SECONDS = 600; // 미사용 코드를 만료 판정용으로 보관하는 최대 시간
@@ -39,9 +42,11 @@ export class AuthService {
   constructor(
     @InjectRepository(User)
     private readonly userRepository: Repository<User>,
+    private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
     private readonly mailService: MailService,
     private readonly s3Service: S3Service,
+    private readonly jwtService: JwtService,
     config: ConfigService,
   ) {
     this.codeSecret = config.getOrThrow<string>('JWT_SECRET');
@@ -64,7 +69,7 @@ export class AuthService {
         '이메일 인증이 필요합니다.',
       );
     }
-    if (await this.IsEmail(email)) {
+    if (await this.checkEmail(email)) {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
     if (Buffer.byteLength(dto.password) > 72) {
@@ -87,7 +92,7 @@ export class AuthService {
     const agreedDate = toKstString(new Date()).slice(0, 10);
 
     try {
-      await this.userRepository.manager.transaction(async (manager) => {
+      await this.dataSource.transaction(async (manager) => {
         const user = await manager.save(User, {
           email,
           password,
@@ -168,14 +173,7 @@ export class AuthService {
   async sendSignupEmail(email: string): Promise<void> {
     // 이메일 대소문자를 바꿔도 같은 계정과 같은 발송 한도로 처리한다.
     const enteredEmail = email.toLowerCase();
-    // 소프트 삭제된 행도 DB의 이메일 중복 제약에 포함된다.
-    const emailExists = await this.userRepository
-      .createQueryBuilder('user')
-      .withDeleted()
-      .where('LOWER(user.email) = :email', { email: enteredEmail })
-      .getExists();
-
-    if (emailExists) {
+    if (await this.checkEmail(enteredEmail)) {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
 
@@ -312,7 +310,7 @@ export class AuthService {
       .digest('hex');
   }
 
-  async IsEmail(enteredEmail: string): Promise<boolean> {
+  async checkEmail(enteredEmail: string): Promise<boolean> {
     // 소프트 삭제된 행도 DB의 이메일 중복 제약에 포함된다.
     return this.userRepository
       .createQueryBuilder('user')
@@ -321,5 +319,40 @@ export class AuthService {
         email: enteredEmail.toLowerCase(),
       })
       .getExists();
+  }
+
+  /**
+   * 자체 가입 계정의 비밀번호를 확인하고 Access Token을 발급한다.
+   * @throws UnauthorizedError 계정 또는 비밀번호가 유효하지 않을 때
+   */
+  async loginByEmail(email: string, password: string): Promise<SigninResDto> {
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select(['user.id', 'user.email', 'user.nickname', 'user.provider'])
+      .addSelect('user.password')
+      .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
+      .getOne();
+
+    if (
+      !user?.password ||
+      user.provider !== null ||
+      !(await compare(password, user.password))
+    ) {
+      throw new UnauthorizedError(
+        'INVALID_CREDENTIALS',
+        '이메일 또는 비밀번호가 올바르지 않습니다.',
+      );
+    }
+
+    const payload: AccessTokenPayload = {
+      id: user.id,
+      provider: null,
+      providerId: null,
+    };
+    const accessToken = await this.jwtService.signAsync(payload);
+    return {
+      accessToken,
+      user: { id: user.id, email: user.email, nickname: user.nickname },
+    };
   }
 }
