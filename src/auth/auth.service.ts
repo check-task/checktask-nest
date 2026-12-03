@@ -14,10 +14,9 @@ import {
   UnauthorizedError,
 } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
-import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
 import { UserAgreement } from '../users/entities/user-agreement.entity';
-import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
 import { User } from '../users/entities/user.entity';
+import { createSignupDefaults } from './signup-defaults';
 import {
   REFUND_EMAIL_CODE,
   RESERVE_EMAIL_CODE,
@@ -103,12 +102,7 @@ export class AuthService {
           phoneNum: dto.phoneNum ?? '',
           profileImage: profileImageKey,
         });
-        await manager.insert(Folder, {
-          userId: user.id,
-          folderTitle: DEFAULT_FOLDER_TITLE,
-          color: '#818892',
-        });
-        await manager.insert(UserAlarmSetting, { userId: user.id });
+        await createSignupDefaults(manager, user.id);
         await manager.insert(UserAgreement, {
           userId: user.id,
           termsAgreedAt: agreedDate,

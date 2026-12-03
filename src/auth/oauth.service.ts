@@ -10,11 +10,10 @@ import {
   UnauthorizedError,
 } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
-import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
 import { UserAgreement } from '../users/entities/user-agreement.entity';
-import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
 import { User } from '../users/entities/user.entity';
 import type { SocialAgreementDto } from './oauth.dto';
+import { createSignupDefaults } from './signup-defaults';
 
 export const KAKAO_FLOW_TTL = 600;
 const STATE_PATTERN = /^(prod|local)\.[a-f0-9]{64}$/;
@@ -98,12 +97,7 @@ export class KakaoService {
     if (typeof token?.access_token !== 'string' || !token.access_token) {
       throw this.authFailed();
     }
-    const profile = await this.requestKakao<KakaoProfile>(
-      'https://kapi.kakao.com/v2/user/me',
-      {
-        headers: { Authorization: `Bearer ${token.access_token}` },
-      },
-    );
+    const profile = await this.getKakaoProfile(token.access_token);
     const user = await this.findOrCreateUser(profile);
 
     if (user.deletedAt) {
@@ -121,10 +115,8 @@ export class KakaoService {
       login.searchParams.set('token', restoreToken);
       return { url: login.toString(), user: null };
     }
-    const agreed = await this.dataSource
-      .getRepository(UserAgreement)
-      .existsBy({ userId: user.id });
-    url.searchParams.set('isNewUser', String(!agreed));
+    const isNewUser = await this.needsAgreement(user.id);
+    url.searchParams.set('isNewUser', String(isNewUser));
     return { url: url.toString(), user };
   }
 
@@ -154,10 +146,7 @@ export class KakaoService {
       if (String(info?.app_id) !== appId || !(info.expires_in > 0)) {
         throw this.invalidAppToken();
       }
-      const profile = await this.requestKakao<KakaoProfile>(
-        'https://kapi.kakao.com/v2/user/me',
-        request,
-      );
+      const profile = await this.getKakaoProfile(accessToken);
       if (profile?.id !== info.id) throw this.invalidAppToken();
       user = await this.findOrCreateUser(profile);
     } catch (error) {
@@ -170,10 +159,20 @@ export class KakaoService {
         '이미 탈퇴 처리된 사용자입니다.',
       );
     }
+    return { user, isNewUser: await this.needsAgreement(user.id) };
+  }
+
+  private getKakaoProfile(accessToken: string): Promise<KakaoProfile> {
+    return this.requestKakao<KakaoProfile>('https://kapi.kakao.com/v2/user/me', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  }
+
+  private async needsAgreement(userId: number): Promise<boolean> {
     const agreed = await this.dataSource
       .getRepository(UserAgreement)
-      .existsBy({ userId: user.id });
-    return { user, isNewUser: !agreed };
+      .existsBy({ userId });
+    return !agreed;
   }
 
   private invalidAppToken(): BadRequestError {
@@ -270,12 +269,7 @@ export class KakaoService {
           profileImage:
             image?.startsWith('https://') && image.length <= 200 ? image : null,
         });
-        await manager.insert(Folder, {
-          userId: user.id,
-          folderTitle: DEFAULT_FOLDER_TITLE,
-          color: '#818892',
-        });
-        await manager.insert(UserAlarmSetting, { userId: user.id });
+        await createSignupDefaults(manager, user.id);
         return user;
       });
     } catch (error) {
