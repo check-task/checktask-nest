@@ -44,6 +44,9 @@ export class User {
   @Column({ type: 'varchar', length: 255, nullable: true, select: false })
   password: string | null;
 
+  @Column({ name: 'password_version', type: 'integer', default: 0 })
+  passwordVersion: number;
+
   @Column({ type: 'enum', enum: Role, enumName: 'Role', default: Role.USER })
   role: Role;
 

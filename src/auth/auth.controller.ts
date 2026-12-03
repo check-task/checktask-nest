@@ -3,19 +3,30 @@ import {
   Controller,
   Header,
   HttpCode,
+  Patch,
   Post,
   Req,
   Res,
   UploadedFile,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiHeader,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ExtractJwt } from 'passport-jwt';
 import type { Request, Response } from 'express';
 import {
   extractAccessTokenCookie,
   readCookie,
 } from '../common/auth/access-token-cookie';
+import {
+  CurrentUser,
+  type UserPayload,
+} from '../common/auth/decorators/current-user.decorator';
 import { Public } from '../common/auth/decorators/public.decorator';
 import {
   assertCookieOrigin,
@@ -32,17 +43,30 @@ import { SignupMultipart } from './auth.decorator';
 import {
   AppRefreshResDto,
   AppSigninResDto,
+  ChangePasswordDto,
+  ConfirmPasswordResetDto,
   SendSignupEmailDto,
   SigninReqDto,
   SigninResDto,
   VerifyEmailDto,
+  VerifyCurrentPasswordDto,
 } from './auth.dto';
 import {
+  type ChangePasswordBody,
+  changePasswordBodyPipe,
+  type ConfirmPasswordResetBody,
+  confirmPasswordResetBodyPipe,
+  type PasswordResetEmailBody,
+  passwordResetEmailBodyPipe,
   type SigninBody,
   type SignupBody,
   signinBodyPipe,
   signupBodyPipe,
   signupProfileImagePipe,
+  type VerifyCurrentPasswordBody,
+  verifyCurrentPasswordBodyPipe,
+  type VerifyPasswordResetEmailBody,
+  verifyPasswordResetEmailBodyPipe,
 } from './auth.pipe';
 import { AuthService } from './auth.service';
 
@@ -116,11 +140,12 @@ export class AuthController {
     @Body(signinBodyPipe) dto: SigninBody,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ message: string; data: SigninResDto }> {
-    const user = await this.authService.verifyEmailCredentials(
-      dto.email,
-      dto.password,
+    const { user, passwordVersion } =
+      await this.authService.verifyEmailCredentials(dto.email, dto.password);
+    setAuthCookies(
+      response,
+      await this.authTokens.issueWeb(user.id, passwordVersion),
     );
-    setAuthCookies(response, await this.authTokens.issueWeb(user.id));
     return { message: '로그인이 완료되었습니다.', data: { user } };
   }
 
@@ -133,12 +158,10 @@ export class AuthController {
   async loginByEmailForApp(
     @Body(signinBodyPipe) dto: SigninBody,
   ): Promise<{ message: string; data: AppSigninResDto }> {
-    const user = await this.authService.verifyEmailCredentials(
-      dto.email,
-      dto.password,
-    );
+    const { user, passwordVersion } =
+      await this.authService.verifyEmailCredentials(dto.email, dto.password);
     const { accessToken, refreshToken, accessTokenExpireIn } =
-      await this.authTokens.issueApp(user.id);
+      await this.authTokens.issueApp(user.id, passwordVersion);
     return {
       message: '앱 로그인이 완료되었습니다.',
       data: { accessToken, refreshToken, accessTokenExpireIn, user },
@@ -210,5 +233,92 @@ export class AuthController {
       clearAuthCookies(response);
     }
     return { message: '로그아웃이 완료되었습니다.', data: null };
+  }
+
+  @Post('password/verify')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '기존 비밀번호 확인' })
+  @ApiBearerAuth()
+  @ApiBody({ type: VerifyCurrentPasswordDto })
+  async verifyCurrentPassword(
+    @CurrentUser() user: UserPayload,
+    @Body(verifyCurrentPasswordBodyPipe) dto: VerifyCurrentPasswordBody,
+  ) {
+    await this.authService.verifyCurrentPassword(
+      user.id,
+      dto.password,
+    );
+    return { message: '비밀번호가 확인되었습니다.', data: null };
+  }
+
+  @Patch('password')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '자체 계정 비밀번호 변경' })
+  @ApiBearerAuth()
+  @ApiBody({ type: ChangePasswordDto })
+  async changePassword(
+    @CurrentUser() user: UserPayload,
+    @Body(changePasswordBodyPipe) dto: ChangePasswordBody,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    await this.authService.changePassword(
+      user.id,
+      dto.currentPassword,
+      dto.newPassword,
+    );
+    clearAuthCookies(response);
+    return {
+      message: '비밀번호가 변경되었습니다. 다시 로그인해 주세요.',
+      data: null,
+    };
+  }
+
+  @Public()
+  @Post('password/reset/send')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '비번 찾기 인증코드 발송' })
+  @ApiBody({ type: SendSignupEmailDto })
+  async sendPasswordResetEmail(
+    @Body(passwordResetEmailBodyPipe) dto: PasswordResetEmailBody,
+  ) {
+    await this.authService.sendPasswordResetEmail(dto.email);
+    return {
+      message: '비밀번호 재설정 인증코드가 발송되었습니다.',
+      data: null,
+    };
+  }
+
+  @Public()
+  @Post('password/reset/verify')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '비번 찾기 인증코드 검증' })
+  @ApiBody({ type: VerifyEmailDto })
+  async verifyPasswordResetEmail(
+    @Body(verifyPasswordResetEmailBodyPipe) dto: VerifyPasswordResetEmailBody,
+  ) {
+    const resetToken = await this.authService.verifyPasswordResetEmail(
+      dto.email,
+      dto.code,
+    );
+    return { message: '인증이 완료되었습니다.', data: { resetToken } };
+  }
+
+  @Public()
+  @Post('password/reset/confirm')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '자체 계정 비밀번호 찾기' })
+  @ApiBody({ type: ConfirmPasswordResetDto })
+  async confirmPasswordReset(
+    @Body(confirmPasswordResetBodyPipe) dto: ConfirmPasswordResetBody,
+  ) {
+    await this.authService.confirmPasswordReset(dto.resetToken, dto.newPassword);
+    return {
+      message: '비밀번호가 재설정되었습니다. 새 비밀번호로 로그인해 주세요.',
+      data: null,
+    };
   }
 }

@@ -1,7 +1,7 @@
 import { KST_OFFSET_MS } from '../common/utils/date.util';
 
 // 인증 메일 발송 한도 확인과 코드 저장을 원자적으로 처리한다.
-export const RESERVE_SIGNUP_EMAIL = `
+export const RESERVE_EMAIL_CODE = `
 local dailyCountKey = KEYS[1]
 local cooldownKey = KEYS[2]
 local codeKey = KEYS[3]
@@ -39,9 +39,9 @@ local function rollbackReservation(errorMessage)
   local removeCooldown = redis.pcall('DEL', cooldownKey, reservationKey)
   if (type(restoreCount) == 'table' and restoreCount.err)
     or (type(removeCooldown) == 'table' and removeCooldown.err) then
-    return redis.error_reply('ERR signup email reservation rollback failed: ' .. errorMessage)
+    return redis.error_reply('ERR email code reservation rollback failed: ' .. errorMessage)
   end
-  return redis.error_reply('ERR signup email reservation failed: ' .. errorMessage)
+  return redis.error_reply('ERR email code reservation failed: ' .. errorMessage)
 end
 
 redis.call('INCR', dailyCountKey)
@@ -70,7 +70,7 @@ end
 return 'reserved'
 `;
 
-export const REFUND_SIGNUP_EMAIL = `
+export const REFUND_EMAIL_CODE = `
 local dailyCountKey = KEYS[1]
 local reservationKey = KEYS[2]
 
@@ -80,7 +80,7 @@ if count > 0 and redis.call('DEL', reservationKey) == 1 then
 end
 `;
 
-export const VERIFY_SIGNUP_EMAIL = `
+export const VERIFY_EMAIL_CODE = `
 local codeKey = KEYS[1]
 local verifiedKey = KEYS[2]
 local submittedDigest = ARGV[1]
@@ -105,8 +105,10 @@ failures = tonumber(failures) or 0
 expectedDigest = expectedDigest or storedCode
 
 if submittedDigest == expectedDigest then
+  if verifiedKey then
+    redis.call('SET', verifiedKey, '1', 'EX', verifiedTtlSeconds)
+  end
   redis.call('DEL', codeKey)
-  redis.call('SET', verifiedKey, '1', 'EX', verifiedTtlSeconds)
   return 'verified'
 end
 
