@@ -6,6 +6,8 @@ import { User } from '../users/entities/user.entity';
 import { AuthTokenService } from './auth-token.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { KakaoController } from './kakao.controller';
+import { KakaoService } from './kakao.service';
 
 @Module({
   imports: [
@@ -17,7 +19,7 @@ import { AuthService } from './auth.service';
       }),
     }),
   ],
-  controllers: [AuthController],
-  providers: [AuthService, AuthTokenService],
+  controllers: [AuthController, KakaoController],
+  providers: [AuthService, AuthTokenService, KakaoService],
 })
 export class AuthModule {}

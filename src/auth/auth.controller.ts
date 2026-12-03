@@ -1,72 +1,19 @@
-import {
-  Body,
-  Controller,
-  Header,
-  HttpCode,
-  Patch,
-  Post,
-  Req,
-  Res,
-  UploadedFile,
-  UseGuards,
-} from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiBody,
-  ApiHeader,
-  ApiOperation,
-  ApiTags,
-} from '@nestjs/swagger';
+import { Body, Controller, Header, HttpCode, Patch, Post, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ExtractJwt } from 'passport-jwt';
 import type { Request, Response } from 'express';
-import {
-  extractAccessTokenCookie,
-  readCookie,
-} from '../common/auth/access-token-cookie';
-import {
-  CurrentUser,
-  type UserPayload,
-} from '../common/auth/decorators/current-user.decorator';
+import { extractAccessTokenCookie, readCookie } from '../common/auth/access-token-cookie';
+import { CurrentUser, type UserPayload } from '../common/auth/decorators/current-user.decorator';
 import { Public } from '../common/auth/decorators/public.decorator';
-import {
-  assertCookieOrigin,
-  CookieOriginGuard,
-} from '../common/auth/guards/cookie-origin.guard';
+import { assertCookieOrigin, CookieOriginGuard } from '../common/auth/guards/cookie-origin.guard';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import {
-  clearAuthCookies,
-  REFRESH_TOKEN_COOKIE,
-  setAuthCookies,
-} from './auth-cookie';
+import { clearAuthCookies, REFRESH_TOKEN_COOKIE, setAuthCookies } from './auth-cookie';
 import { AuthTokenService } from './auth-token.service';
 import { SignupMultipart } from './auth.decorator';
-import {
-  AppRefreshResDto,
-  AppSigninResDto,
-  ChangePasswordDto,
-  ConfirmPasswordResetDto,
-  SendSignupEmailDto,
-  SigninReqDto,
-  SigninResDto,
-  VerifyEmailDto,
-  VerifyCurrentPasswordDto,
-} from './auth.dto';
-import {
-  type ChangePasswordBody,
-  changePasswordBodyPipe,
-  type ConfirmPasswordResetBody,
-  confirmPasswordResetBodyPipe,
-  type PasswordResetEmailBody,
-  passwordResetEmailBodyPipe,
-  type SigninBody,
-  type SignupBody,
-  signinBodyPipe,
-  signupBodyPipe,
-  signupProfileImagePipe,
-  type VerifyCurrentPasswordBody,
-  verifyCurrentPasswordBodyPipe,
-  type VerifyPasswordResetEmailBody,
-  verifyPasswordResetEmailBodyPipe,
+import { AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, SendSignupEmailDto, SigninReqDto, SigninResDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
+import { type ChangePasswordBody, changePasswordBodyPipe, type ConfirmPasswordResetBody, confirmPasswordResetBodyPipe,
+  type PasswordResetEmailBody, passwordResetEmailBodyPipe, type SigninBody, type SignupBody, signinBodyPipe, signupBodyPipe, signupProfileImagePipe,
+  type VerifyCurrentPasswordBody, verifyCurrentPasswordBodyPipe, type VerifyPasswordResetEmailBody, verifyPasswordResetEmailBodyPipe,
 } from './auth.pipe';
 import { AuthService } from './auth.service';
 
