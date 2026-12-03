@@ -19,9 +19,9 @@ import { UserAgreement } from '../users/entities/user-agreement.entity';
 import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
 import { User } from '../users/entities/user.entity';
 import {
-  REFUND_SIGNUP_EMAIL,
-  RESERVE_SIGNUP_EMAIL,
-  VERIFY_SIGNUP_EMAIL,
+  REFUND_EMAIL_CODE,
+  RESERVE_EMAIL_CODE,
+  VERIFY_EMAIL_CODE,
 } from './auth-email.script';
 import { SigninUserDto, SignupDto } from './auth.dto';
 
@@ -30,14 +30,18 @@ const CODE_RETENTION_SECONDS = 600; // 미사용 코드를 만료 판정용으�
 const DAILY_SEND_LIMIT = 5;
 const MAX_CODE_FAILURES = 5;
 const VERIFIED_EMAIL_TTL_SECONDS = 600;
+const PASSWORD_RESET_TTL_SECONDS = 600;
 const PASSWORD_HASH_ROUNDS = 10;
 const PASSWORD_VERIFICATION_TTL_SECONDS = 300;
-const CONSUME_PASSWORD_VERIFICATION = `
-local version = redis.call('GET', KEYS[1])
-if not version then return nil end
+const CONSUME_REDIS_VALUE = `
+local value = redis.call('GET', KEYS[1])
+if not value then return nil end
 redis.call('DEL', KEYS[1])
-return version
+return value
 `;
+
+type EmailCodePurpose = 'signup_email' | 'password_reset_email';
+type PasswordResetAccount = Pick<User, 'id' | 'email' | 'passwordVersion'>;
 
 @Injectable()
 export class AuthService {
@@ -76,12 +80,7 @@ export class AuthService {
     if (await this.checkEmail(email)) {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
-    if (Buffer.byteLength(dto.password) > 72) {
-      throw new BadRequestError(
-        'INVALID_INPUT',
-        '비밀번호는 72바이트 이하여야 합니다.',
-      );
-    }
+    this.assertPasswordByteLength(dto.password);
 
     const password = await hash(dto.password, PASSWORD_HASH_ROUNDS).catch(
       (error: unknown) => this.failSignup('회원가입 비밀번호 해싱 실패', error),
@@ -181,28 +180,73 @@ export class AuthService {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
 
-    // 6자리 인증코드 랜덤 생성
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    const emailKey = this.getEmailKey(enteredEmail);
-    const dailyCountKey = `signup_email_daily_count:{${emailKey}}`;
-    const reservationKey = `signup_email_reservation:{${emailKey}}:${randomUUID()}`;
-    await this.reserveSignupEmail(
-      emailKey,
-      code,
-      dailyCountKey,
-      reservationKey,
+    await this.sendEmailCode(email, 'signup_email', '회원가입');
+  }
+
+  async sendPasswordResetEmail(email: string): Promise<void> {
+    const account = await this.findPasswordResetAccount(email);
+    if (!account) return;
+
+    await this.sendEmailCode(
+      account.email,
+      'password_reset_email',
+      '비밀번호 재설정',
+      this.passwordResetCodeContext(account),
     );
+  }
+
+  private async sendEmailCode(
+    email: string,
+    purpose: EmailCodePurpose,
+    title: string,
+    context = '',
+  ): Promise<void> {
+    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const emailKey = this.getEmailKey(email);
+    const emailIdentifier = `{${emailKey}}`;
+    const dailyCountKey = `${purpose}_daily_count:${emailIdentifier}`;
+    const reservationKey = `${purpose}_reservation:${emailIdentifier}:${randomUUID()}`;
+    const result = await this.redisService.eval(
+      RESERVE_EMAIL_CODE,
+      [
+        dailyCountKey,
+        `${purpose}_cooldown:${emailIdentifier}`,
+        `${purpose}_code:${emailIdentifier}`,
+        reservationKey,
+      ],
+      [
+        DAILY_SEND_LIMIT,
+        CODE_VALIDITY_SECONDS,
+        this.getCodeDigest(purpose, emailKey, code, context),
+        CODE_RETENTION_SECONDS,
+      ],
+    );
+
+    if (result === 'cooldown' || result === 'daily_limit') {
+      if (purpose === 'password_reset_email') return;
+      if (result === 'daily_limit') {
+        throw new TooManyRequestsError(
+          'EMAIL_DAILY_LIMIT_EXCEEDED',
+          '하루 발송 한도를 초과했습니다. 다음 날 시도해 주세요.',
+        );
+      }
+      throw new BadRequestError(
+        'CODE_ALREADY_SENT',
+        '이미 인증코드를 발송했습니다. 2분 후 다시 시도해 주세요.',
+      );
+    }
+    if (result !== 'reserved') throw new InternalServerError();
 
     try {
       await this.mailService.send(
         email,
-        '[채택] 회원가입 인증코드',
-        `<p>회원가입 인증코드는 <strong>${code}</strong>입니다.</p><br/><p>발급 후 2분 안에 입력해 주세요.</p>`,
+        `[채택] ${title} 인증코드`,
+        `<p>${title} 인증코드는 <strong>${code}</strong>입니다.</p><br/><p>발급 후 2분 안에 입력해 주세요.</p>`,
       );
     } catch (error) {
       // 횟수 복구에 실패해도 원래 SMTP 오류를 반환한다.
       await this.redisService
-        .eval(REFUND_SIGNUP_EMAIL, [dailyCountKey, reservationKey], [])
+        .eval(REFUND_EMAIL_CODE, [dailyCountKey, reservationKey], [])
         .catch((refundError: unknown) => {
           this.logger.error('이메일 발송 횟수 복구 실패', refundError);
         });
@@ -210,79 +254,54 @@ export class AuthService {
     }
   }
 
-  private async reserveSignupEmail(
-    emailKey: string,
-    code: string,
-    dailyCountKey: string,
-    reservationKey: string,
-  ) {
-    const emailIdentifier = `{${emailKey}}`;
-    const codeDigest = this.getCodeDigest(emailKey, code);
-
-    // Lua는 2분 쿨다운과 일일 한도를 확인한 뒤, 통과한 요청의 횟수와 코드만 저장한다.
-    // 두 번째 배열은 Lua의 KEYS, 세 번째 배열은 ARGV에 순서대로 전달된다.
-    const result = await this.redisService.eval(
-      RESERVE_SIGNUP_EMAIL,
-      [
-        dailyCountKey,
-        `signup_email_cooldown:${emailIdentifier}`,
-        `signup_email_code:${emailIdentifier}`,
-        reservationKey,
-      ],
-      [
-        DAILY_SEND_LIMIT,
-        CODE_VALIDITY_SECONDS,
-        codeDigest,
-        CODE_RETENTION_SECONDS,
-      ],
-    );
-
-    if (result === 'daily_limit') {
-      throw new TooManyRequestsError(
-        'EMAIL_DAILY_LIMIT_EXCEEDED',
-        '하루 발송 한도를 초과했습니다. 다음 날 시도해 주세요.',
-      );
-    }
-
-    if (result === 'cooldown') {
-      throw new BadRequestError(
-        'CODE_ALREADY_SENT',
-        '이미 인증코드를 발송했습니다. 2분 후 다시 시도해 주세요.',
-      );
-    }
-
-    if (result !== 'reserved') {
-      throw new InternalServerError();
-    }
+  async verifyEmail(email: string, code: string): Promise<void> {
+    await this.verifyEmailCode(email, code, 'signup_email');
   }
 
-  /**
-   * 인증코드를 검증한다.
-   * @throws BadRequestError 코드가 유효하지 않음
-   * @throws InternalServerError 인증코드 검증 처리 중 서버 오류
-   */
-  async verifyEmail(email: string, code: string): Promise<void> {
-    const emailKey = this.getEmailKey(email);
-    // 발송 때와 같은 키와 HMAC을 사용한다. Lua가 만료 확인부터 비교까지 처리하고,
-    // 성공 또는 오입력 5회에 도달하면 같은 실행 안에서 코드를 삭제한다.
-    const result = await this.redisService.eval(
-      VERIFY_SIGNUP_EMAIL,
-      [`signup_email_code:{${emailKey}}`, this.getVerifiedEmailKey(emailKey)],
-      [
-        this.getCodeDigest(emailKey, code),
-        MAX_CODE_FAILURES,
-        VERIFIED_EMAIL_TTL_SECONDS,
-      ],
+  async verifyPasswordResetEmail(email: string, code: string): Promise<string> {
+    const account = await this.findPasswordResetAccount(email);
+    if (!account) throw this.expiredEmailCode();
+
+    await this.verifyEmailCode(
+      email,
+      code,
+      'password_reset_email',
+      this.passwordResetCodeContext(account),
     );
+    const token = randomUUID();
+    await this.redisService.set(
+      this.passwordResetTokenKey(token),
+      JSON.stringify({
+        id: account.id,
+        email: account.email,
+        passwordVersion: account.passwordVersion,
+      }),
+      PASSWORD_RESET_TTL_SECONDS,
+    );
+    return token;
+  }
+
+  private async verifyEmailCode(
+    email: string,
+    code: string,
+    purpose: EmailCodePurpose,
+    context = '',
+  ): Promise<void> {
+    const emailKey = this.getEmailKey(email);
+    const keys = [`${purpose}_code:{${emailKey}}`];
+    if (purpose === 'signup_email') keys.push(this.getVerifiedEmailKey(emailKey));
+
+    const result = await this.redisService.eval(VERIFY_EMAIL_CODE, keys, [
+      this.getCodeDigest(purpose, emailKey, code, context),
+      MAX_CODE_FAILURES,
+      VERIFIED_EMAIL_TTL_SECONDS,
+    ]);
 
     switch (result) {
       case 'verified':
         return;
       case 'expired':
-        throw new BadRequestError(
-          'CODE_EXPIRED',
-          '코드가 만료되었습니다. 새 코드를 요청해 주세요.',
-        );
+        throw this.expiredEmailCode();
       case 'invalid':
         throw new BadRequestError(
           'INVALID_CODE',
@@ -298,8 +317,14 @@ export class AuthService {
     }
   }
 
+  private expiredEmailCode(): BadRequestError {
+    return new BadRequestError(
+      'CODE_EXPIRED',
+      '코드가 만료되었습니다. 새 코드를 요청해 주세요.',
+    );
+  }
+
   private getEmailKey(email: string): string {
-    // 발송과 검증에서 같은 이메일을 동일한 Redis 키 식별값으로 변환한다.
     return createHash('sha256').update(email.toLowerCase()).digest('hex');
   }
 
@@ -307,12 +332,67 @@ export class AuthService {
     return `signup_email_verified:{${emailKey}}`;
   }
 
-  private getCodeDigest(emailKey: string, code: string): string {
-    // Redis에는 원본 코드 대신 이메일 식별값과 코드를 묶어 계산한 HMAC을 저장한다.
+  private getCodeDigest(
+    purpose: EmailCodePurpose,
+    emailKey: string,
+    code: string,
+    context: string,
+  ): string {
     return createHmac('sha256', this.codeSecret)
-      .update(`signup_email:${emailKey}:${code}`)
+      .update(`${purpose}:${emailKey}:${code}${context}`)
       .digest('hex');
   }
+
+  private async findPasswordResetAccount(
+    email: string,
+  ): Promise<PasswordResetAccount | null> {
+    return this.userRepository
+      .createQueryBuilder('user')
+      .select(['user.id', 'user.email', 'user.passwordVersion'])
+      .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
+      .andWhere('user.provider IS NULL')
+      .andWhere('user.password IS NOT NULL')
+      .getOne();
+  }
+
+  private passwordResetCodeContext(account: PasswordResetAccount): string {
+    return `:${account.id}:${account.passwordVersion}`;
+  }
+
+  private passwordResetTokenKey(token: string): string {
+    return `password_reset_token:${createHash('sha256').update(token).digest('hex')}`;
+  }
+
+  async confirmPasswordReset(token: string, newPassword: string): Promise<void> {
+    this.assertPasswordByteLength(newPassword);
+    const value = await this.redisService.eval(
+      CONSUME_REDIS_VALUE,
+      [this.passwordResetTokenKey(token)],
+      [],
+    );
+    if (typeof value !== 'string') throw this.invalidPasswordResetToken();
+
+    const account = JSON.parse(value) as PasswordResetAccount;
+    if (await this.updatePassword(account, newPassword)) return;
+
+    const isLocal = await this.userRepository.existsBy({
+      id: account.id,
+      provider: IsNull(),
+      password: Not(IsNull()),
+    });
+    if (!isLocal) {
+      throw new BadRequestError('USER_NOT_FOUND', '사용자를 찾을 수 없습니다.');
+    }
+    throw this.invalidPasswordResetToken();
+  }
+
+  private invalidPasswordResetToken(): BadRequestError {
+    return new BadRequestError(
+      'INVALID_TOKEN',
+      '유효하지 않거나 만료된 비밀번호 재설정 토큰입니다.',
+    );
+  }
+
 
   async checkEmail(enteredEmail: string): Promise<boolean> {
     // 소프트 삭제된 행도 DB의 이메일 중복 제약에 포함된다.
@@ -411,14 +491,9 @@ export class AuthService {
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
-    if (Buffer.byteLength(newPassword) > 72) {
-      throw new BadRequestError(
-        'INVALID_INPUT',
-        '비밀번호는 72바이트 이하여야 합니다.',
-      );
-    }
+    this.assertPasswordByteLength(newPassword);
     const version = await this.redisService.eval(
-      CONSUME_PASSWORD_VERIFICATION,
+      CONSUME_REDIS_VALUE,
       [this.passwordVerificationKey(userId, currentPassword)],
       [],
     );
@@ -434,13 +509,37 @@ export class AuthService {
       throw this.invalidPasswordVerification();
     }
 
-    const passwordVersion = Number(version);
+    const updated = await this.updatePassword(
+      { id: userId, passwordVersion: Number(version) },
+      newPassword,
+    );
+    if (!updated) throw this.invalidPasswordVerification();
+  }
+
+  private assertPasswordByteLength(password: string): void {
+    if (Buffer.byteLength(password) > 72) {
+      throw new BadRequestError(
+        'INVALID_INPUT',
+        '비밀번호는 72바이트 이하여야 합니다.',
+      );
+    }
+  }
+
+  private async updatePassword(
+    account: Pick<User, 'id' | 'passwordVersion'> & Partial<Pick<User, 'email'>>,
+    newPassword: string,
+  ): Promise<boolean> {
     const password = await hash(newPassword, PASSWORD_HASH_ROUNDS);
     const { affected } = await this.userRepository.update(
-      { id: userId, provider: IsNull(), deletedAt: IsNull(), passwordVersion },
-      { password, passwordVersion: passwordVersion + 1 },
+      {
+        ...account,
+        provider: IsNull(),
+        deletedAt: IsNull(),
+        password: Not(IsNull()),
+      },
+      { password, passwordVersion: account.passwordVersion + 1 },
     );
-    if (affected !== 1) throw this.invalidPasswordVerification();
+    return affected === 1;
   }
 
   private passwordVerificationKey(userId: number, password: string): string {

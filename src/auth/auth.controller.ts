@@ -44,6 +44,7 @@ import {
   AppRefreshResDto,
   AppSigninResDto,
   ChangePasswordDto,
+  ConfirmPasswordResetDto,
   SendSignupEmailDto,
   SigninReqDto,
   SigninResDto,
@@ -53,6 +54,10 @@ import {
 import {
   type ChangePasswordBody,
   changePasswordBodyPipe,
+  type ConfirmPasswordResetBody,
+  confirmPasswordResetBodyPipe,
+  type PasswordResetEmailBody,
+  passwordResetEmailBodyPipe,
   type SigninBody,
   type SignupBody,
   signinBodyPipe,
@@ -60,6 +65,8 @@ import {
   signupProfileImagePipe,
   type VerifyCurrentPasswordBody,
   verifyCurrentPasswordBodyPipe,
+  type VerifyPasswordResetEmailBody,
+  verifyPasswordResetEmailBodyPipe,
 } from './auth.pipe';
 import { AuthService } from './auth.service';
 
@@ -264,6 +271,53 @@ export class AuthController {
     clearAuthCookies(response);
     return {
       message: '비밀번호가 변경되었습니다. 다시 로그인해 주세요.',
+      data: null,
+    };
+  }
+
+  @Public()
+  @Post('password/reset/send')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiOperation({ summary: '비번 찾기 인증코드 발송' })
+  @ApiBody({ type: SendSignupEmailDto })
+  async sendPasswordResetEmail(
+    @Body(passwordResetEmailBodyPipe) dto: PasswordResetEmailBody,
+  ) {
+    await this.authService.sendPasswordResetEmail(dto.email);
+    return {
+      message: '비밀번호 재설정 인증코드가 발송되었습니다.',
+      data: null,
+    };
+  }
+
+  @Public()
+  @Post('password/reset/verify')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '비번 찾기 인증코드 검증' })
+  @ApiBody({ type: VerifyEmailDto })
+  async verifyPasswordResetEmail(
+    @Body(verifyPasswordResetEmailBodyPipe) dto: VerifyPasswordResetEmailBody,
+  ) {
+    const resetToken = await this.authService.verifyPasswordResetEmail(
+      dto.email,
+      dto.code,
+    );
+    return { message: '인증이 완료되었습니다.', data: { resetToken } };
+  }
+
+  @Public()
+  @Post('password/reset/confirm')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '자체 계정 비밀번호 찾기' })
+  @ApiBody({ type: ConfirmPasswordResetDto })
+  async confirmPasswordReset(
+    @Body(confirmPasswordResetBodyPipe) dto: ConfirmPasswordResetBody,
+  ) {
+    await this.authService.confirmPasswordReset(dto.resetToken, dto.newPassword);
+    return {
+      message: '비밀번호가 재설정되었습니다. 새 비밀번호로 로그인해 주세요.',
       data: null,
     };
   }

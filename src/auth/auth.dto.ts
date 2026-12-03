@@ -4,6 +4,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   MaxLength,
@@ -109,5 +110,16 @@ export class ChangePasswordDto {
   @ApiProperty({ format: 'password', minLength: 1 })
   @IsString()
   @IsNotEmpty()
+  newPassword: string;
+}
+
+export class ConfirmPasswordResetDto {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID('4')
+  resetToken: string;
+
+  @ApiProperty({ format: 'password', minLength: 8, maxLength: 20 })
+  @IsString()
+  @Length(8, 20)
   newPassword: string;
 }
