@@ -336,6 +336,7 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | auth | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN` | | Access Token 만료 시간(기본 `1h`)과 Refresh 세션의 전체 유효 기간(기본 `7d`) |
 | auth | `JWT_REFRESH_SECRET` | | Refresh Token 서명 키 파생에 사용할 비밀값. 미설정 시 `JWT_SECRET`에서 용도를 분리한 키를 파생 |
 | auth | `KAKAO_CLIENT_ID` | | 카카오 웹 로그인 사용 시 REST API 키 |
+| auth | `KAKAO_APP_ID` | | 카카오 앱 로그인 사용 시 카카오 디벨로퍼스의 숫자 앱 ID |
 | auth | `KAKAO_CLIENT_SECRET` | | 카카오 로그인 Client Secret을 활성화한 경우 해당 값 |
 | auth | `KAKAO_REDIRECT_URI` | | 카카오 개발자 콘솔에 등록한 전체 콜백 URL (`/api/v1/auth/kakao/callback`) |
 | auth | `KAKAO_FRONTEND_URL` | | 웹 로그인 성공 후 이동할 전체 프론트엔드 URL |

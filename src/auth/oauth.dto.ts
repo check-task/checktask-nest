@@ -1,5 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, ValidateIf } from 'class-validator';
+import { Allow, IsBoolean, ValidateIf } from 'class-validator';
+
+export class KakaoAppSigninDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  kakaoAccessToken?: unknown;
+}
 
 export class SocialAgreementDto {
   @ApiProperty()

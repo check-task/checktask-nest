@@ -14,7 +14,7 @@ import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
 import { UserAgreement } from '../users/entities/user-agreement.entity';
 import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
 import { User } from '../users/entities/user.entity';
-import type { SocialAgreementDto } from './kakao.dto';
+import type { SocialAgreementDto } from './oauth.dto';
 
 export const KAKAO_FLOW_TTL = 600;
 const STATE_PATTERN = /^(prod|local)\.[a-f0-9]{64}$/;
@@ -126,6 +126,61 @@ export class KakaoService {
       .existsBy({ userId: user.id });
     url.searchParams.set('isNewUser', String(!agreed));
     return { url: url.toString(), user };
+  }
+
+  async signinApp(accessToken: unknown) {
+    if (accessToken == null || accessToken === '') {
+      throw new BadRequestError(
+        'TOKEN_REQUIRED',
+        '카카오 액세스 토큰이 필요합니다.',
+      );
+    }
+    if (
+      typeof accessToken !== 'string' ||
+      !/^[!-~]{1,4096}$/.test(accessToken)
+    ) {
+      throw this.invalidAppToken();
+    }
+    const appId = this.requiredConfig('KAKAO_APP_ID');
+    if (!/^[1-9]\d*$/.test(appId)) throw new InternalServerError();
+    const request = { headers: { Authorization: `Bearer ${accessToken}` } };
+    let user: User;
+    try {
+      const info = await this.requestKakao<{
+        id: number;
+        app_id: number;
+        expires_in: number;
+      }>('https://kapi.kakao.com/v1/user/access_token_info', request);
+      if (String(info?.app_id) !== appId || !(info.expires_in > 0)) {
+        throw this.invalidAppToken();
+      }
+      const profile = await this.requestKakao<KakaoProfile>(
+        'https://kapi.kakao.com/v2/user/me',
+        request,
+      );
+      if (profile?.id !== info.id) throw this.invalidAppToken();
+      user = await this.findOrCreateUser(profile);
+    } catch (error) {
+      if (error instanceof UnauthorizedError) throw this.invalidAppToken();
+      throw error;
+    }
+    if (user.deletedAt) {
+      throw new BadRequestError(
+        'ALREADY_WITHDRAWN',
+        '이미 탈퇴 처리된 사용자입니다.',
+      );
+    }
+    const agreed = await this.dataSource
+      .getRepository(UserAgreement)
+      .existsBy({ userId: user.id });
+    return { user, isNewUser: !agreed };
+  }
+
+  private invalidAppToken(): BadRequestError {
+    return new BadRequestError(
+      'INVALID_KAKAO_TOKEN',
+      '유효하지 않은 카카오 액세스 토큰입니다.',
+    );
   }
 
   async agree(userId: number, dto: SocialAgreementDto): Promise<void> {

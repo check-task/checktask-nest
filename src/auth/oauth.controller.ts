@@ -28,8 +28,8 @@ import { Public } from '../common/auth/decorators/public.decorator';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
 import { clearAuthCookies, setAuthCookies } from './auth-cookie';
 import { AuthTokenService } from './auth-token.service';
-import { SocialAgreementDto } from './kakao.dto';
-import { KakaoService, KAKAO_FLOW_TTL } from './kakao.service';
+import { KakaoAppSigninDto, SocialAgreementDto } from './oauth.dto';
+import { KakaoService, KAKAO_FLOW_TTL } from './oauth.service';
 
 const STATE_COOKIE = '__Host-kakao_oauth_state';
 
@@ -86,6 +86,30 @@ export class KakaoController {
     }
     response.clearCookie(STATE_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
     response.redirect(result.url);
+  }
+
+  @Public()
+  @Post('app/signin/kakao')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '카카오 앱 로그인' })
+  async signinApp(@Body() dto: KakaoAppSigninDto) {
+    const { user, isNewUser } = await this.kakao.signinApp(
+      dto.kakaoAccessToken,
+    );
+    const { id, email, nickname, passwordVersion } = user;
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.issueApp(id, passwordVersion);
+    return {
+      message: '카카오 앱 로그인이 완료되었습니다.',
+      data: {
+        accessToken,
+        refreshToken,
+        accessTokenExpireIn,
+        isNewUser,
+        user: { id, email, nickname },
+      },
+    };
   }
 
   @Post('agreement')
