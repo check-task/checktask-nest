@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { compare, hash } from 'bcrypt';
 import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
-import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, IsNull, Not, QueryFailedError, Repository } from 'typeorm';
 import { MailService } from '../common/mail/mail.service';
 import { RedisService } from '../common/redis/redis.service';
 import { S3Service } from '../common/s3/s3.service';
@@ -31,6 +31,13 @@ const DAILY_SEND_LIMIT = 5;
 const MAX_CODE_FAILURES = 5;
 const VERIFIED_EMAIL_TTL_SECONDS = 600;
 const PASSWORD_HASH_ROUNDS = 10;
+const PASSWORD_VERIFICATION_TTL_SECONDS = 300;
+const CONSUME_PASSWORD_VERIFICATION = `
+local version = redis.call('GET', KEYS[1])
+if not version then return nil end
+redis.call('DEL', KEYS[1])
+return version
+`;
 
 @Injectable()
 export class AuthService {
@@ -325,10 +332,16 @@ export class AuthService {
   async verifyEmailCredentials(
     email: string,
     password: string,
-  ): Promise<SigninUserDto> {
+  ): Promise<{ user: SigninUserDto; passwordVersion: number }> {
     const user = await this.userRepository
       .createQueryBuilder('user')
-      .select(['user.id', 'user.email', 'user.nickname', 'user.provider'])
+      .select([
+        'user.id',
+        'user.email',
+        'user.nickname',
+        'user.provider',
+        'user.passwordVersion',
+      ])
       .addSelect('user.password')
       .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
       .getOne();
@@ -344,6 +357,103 @@ export class AuthService {
       );
     }
 
-    return { id: user.id, email: user.email, nickname: user.nickname };
+    return {
+      user: { id: user.id, email: user.email, nickname: user.nickname },
+      passwordVersion: user.passwordVersion,
+    };
+  }
+
+  async verifyCurrentPassword(
+    userId: number,
+    password: string,
+  ): Promise<void> {
+    const passwordVersion = await this.getVerifiedPasswordVersion(
+      userId,
+      password,
+    );
+    await this.redisService.set(
+      this.passwordVerificationKey(userId, password),
+      String(passwordVersion),
+      PASSWORD_VERIFICATION_TTL_SECONDS,
+    );
+  }
+
+  private async getVerifiedPasswordVersion(
+    userId: number,
+    password: string,
+  ): Promise<number> {
+    const user = await this.userRepository
+      .createQueryBuilder('user')
+      .select(['user.id', 'user.provider', 'user.passwordVersion'])
+      .addSelect('user.password')
+      .where('user.id = :userId', { userId })
+      .getOne();
+
+    if (!user?.password || user.provider !== null) {
+      throw new BadRequestError('NOT_LOCAL_USER', '자체 회원이 아닙니다.');
+    }
+
+    if (
+      Buffer.byteLength(password) > 72 ||
+      !(await compare(password, user.password))
+    ) {
+      throw new UnauthorizedError(
+        'INVALID_CREDENTIALS',
+        '현재 비밀번호가 올바르지 않습니다.',
+      );
+    }
+
+    return user.passwordVersion;
+  }
+
+  async changePassword(
+    userId: number,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<void> {
+    if (Buffer.byteLength(newPassword) > 72) {
+      throw new BadRequestError(
+        'INVALID_INPUT',
+        '비밀번호는 72바이트 이하여야 합니다.',
+      );
+    }
+    const version = await this.redisService.eval(
+      CONSUME_PASSWORD_VERIFICATION,
+      [this.passwordVerificationKey(userId, currentPassword)],
+      [],
+    );
+    if (typeof version !== 'string') {
+      const isLocal = await this.userRepository.existsBy({
+        id: userId,
+        provider: IsNull(),
+        password: Not(IsNull()),
+      });
+      if (!isLocal) {
+        throw new BadRequestError('NOT_LOCAL_USER', '자체 회원이 아닙니다.');
+      }
+      throw this.invalidPasswordVerification();
+    }
+
+    const passwordVersion = Number(version);
+    const password = await hash(newPassword, PASSWORD_HASH_ROUNDS);
+    const { affected } = await this.userRepository.update(
+      { id: userId, provider: IsNull(), deletedAt: IsNull(), passwordVersion },
+      { password, passwordVersion: passwordVersion + 1 },
+    );
+    if (affected !== 1) throw this.invalidPasswordVerification();
+  }
+
+  private passwordVerificationKey(userId: number, password: string): string {
+    const digest = createHmac('sha256', this.codeSecret)
+      .update(`password_verification:${userId}:${password}`)
+      .digest('hex');
+    return `password_verification:${digest}`;
+  }
+
+  private invalidPasswordVerification(): UnauthorizedError {
+    return new UnauthorizedError(
+      'INVALID_CREDENTIALS',
+      '현재 비밀번호가 올바르지 않거나 확인이 만료되었습니다. 다시 확인해 주세요.',
+    );
   }
 }

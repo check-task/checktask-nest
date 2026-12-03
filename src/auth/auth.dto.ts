@@ -92,3 +92,22 @@ export class AppSigninResDto extends AppRefreshResDto {
   @ApiProperty({ type: SigninUserDto })
   user: SigninUserDto;
 }
+
+export class VerifyCurrentPasswordDto {
+  @ApiProperty({ format: 'password', minLength: 1 })
+  @IsString()
+  @IsNotEmpty()
+  password: string;
+}
+
+export class ChangePasswordDto {
+  @ApiProperty({ format: 'password', minLength: 1 })
+  @IsString()
+  @IsNotEmpty()
+  currentPassword: string;
+
+  @ApiProperty({ format: 'password', minLength: 1 })
+  @IsString()
+  @IsNotEmpty()
+  newPassword: string;
+}

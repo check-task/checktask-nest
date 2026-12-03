@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { compare } from 'bcrypt';
+import { compare, hash } from 'bcrypt';
 import { DataSource } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from '../../../src/auth/auth.service';
@@ -90,5 +90,90 @@ describe('AuthService.signup', () => {
     ).rejects.toMatchObject({ errorCode: 'SIGNUP_FAILED' });
     expect(s3.delete).toHaveBeenCalledWith('profile/example');
     expect(redis.del).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthService.changePassword', () => {
+  it('확인 상태를 해당 계정에서 한 번만 사용하고 이전 비밀번호 버전의 상태를 거부한다', async () => {
+    const currentPassword = 'OldPass!23';
+    const newPassword = 'NewPass!23';
+    const user = {
+      id: 42,
+      provider: null,
+      password: await hash(currentPassword, 4),
+      passwordVersion: 0,
+    };
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      addSelect: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      getOne: async () => ({ ...user }),
+    };
+    const update = vi.fn(async (where: Partial<User>, changes: Partial<User>) => {
+      if (where.passwordVersion !== user.passwordVersion) return { affected: 0 };
+      Object.assign(user, changes);
+      return { affected: 1 };
+    });
+    const verifications = new Map<string, string>();
+    const redis = {
+      set: vi.fn(async (key: string, version: string) => {
+        verifications.set(key, version);
+      }),
+      eval: vi.fn(async (_script: string, [key]: string[]) => {
+        const version = verifications.get(key) ?? null;
+        verifications.delete(key);
+        return version;
+      }),
+    };
+    const module = await Test.createTestingModule({
+      providers: [
+        AuthService,
+        { provide: ConfigService, useValue: { getOrThrow: () => 'test-secret' } },
+        { provide: RedisService, useValue: redis },
+        { provide: MailService, useValue: {} },
+        { provide: S3Service, useValue: {} },
+        { provide: DataSource, useValue: {} },
+        {
+          provide: getRepositoryToken(User),
+          useValue: {
+            createQueryBuilder: () => query,
+            existsBy: vi.fn().mockResolvedValue(true),
+            update,
+          },
+        },
+      ],
+    }).compile();
+    const service = module.get(AuthService);
+    const invalidVerification = { errorCode: 'INVALID_CREDENTIALS' };
+    await expect(
+      service.changePassword(user.id, currentPassword, newPassword),
+    ).rejects.toMatchObject(invalidVerification);
+    await expect(
+      service.verifyCurrentPassword(user.id, currentPassword),
+    ).resolves.toBeUndefined();
+    expect(redis.set).toHaveBeenCalledWith(expect.any(String), '0', 300);
+
+    await expect(
+      service.changePassword(43, currentPassword, newPassword),
+    ).rejects.toMatchObject(invalidVerification);
+    await expect(
+      service.changePassword(user.id, 'WrongPass!23', newPassword),
+    ).rejects.toMatchObject(invalidVerification);
+
+    const attempts = await Promise.allSettled([
+      service.changePassword(user.id, currentPassword, newPassword),
+      service.changePassword(user.id, currentPassword, newPassword),
+    ]);
+    expect(attempts.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(user.passwordVersion).toBe(1);
+    await expect(compare(newPassword, user.password)).resolves.toBe(true);
+
+    await service.verifyCurrentPassword(user.id, newPassword);
+    user.passwordVersion = 2;
+    await expect(
+      service.changePassword(user.id, newPassword, 'AnotherPass!23'),
+    ).rejects.toMatchObject(invalidVerification);
+    expect(user.passwordVersion).toBe(2);
   });
 });

@@ -30,6 +30,7 @@ interface RefreshPayload {
   sessionId: string;
   jti: string;
   exp: number;
+  passwordVersion?: number;
 }
 
 @Injectable()
@@ -56,21 +57,25 @@ export class AuthTokenService {
       .digest();
   }
 
-  issueWeb(userId: number) {
-    return this.issue(userId, 'web');
+  issueWeb(userId: number, passwordVersion: number) {
+    return this.issue(userId, 'web', passwordVersion);
   }
 
-  issueApp(userId: number) {
-    return this.issue(userId, 'app');
+  issueApp(userId: number, passwordVersion: number) {
+    return this.issue(userId, 'app', passwordVersion);
   }
 
-  private async issue(userId: number, channel: AuthChannel) {
+  private async issue(
+    userId: number,
+    channel: AuthChannel,
+    passwordVersion: number,
+  ) {
     const sessionId = randomUUID();
     const jti = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
       this.signAccess(userId, channel),
       this.jwt.signAsync(
-        { userId, channel, sessionId, jti },
+        { userId, channel, sessionId, jti, passwordVersion },
         { secret: this.refreshSecret, expiresIn: this.refreshExpiry },
       ),
     ]);
@@ -108,11 +113,13 @@ export class AuthTokenService {
   private async rotate(token: string | null, channel: AuthChannel) {
     const payload = await this.verifyRefresh(token);
     if (payload?.channel !== channel) throw this.invalidRefresh();
-    const { userId, sessionId, jti, exp } = payload;
+    // 기존 토큰은 최초 비밀번호 버전에 속한다.
+    const { userId, sessionId, jti, exp, passwordVersion = 0 } = payload;
     const sessionKey = this.sessionKey(sessionId);
     const userExists = await this.users.existsBy({
       id: userId,
       provider: IsNull(),
+      passwordVersion,
     });
     if (!userExists) {
       await this.redis.del(sessionKey);
@@ -123,7 +130,7 @@ export class AuthTokenService {
     const [accessToken, refreshToken] = await Promise.all([
       this.signAccess(userId, channel),
       this.jwt.signAsync(
-        { userId, channel, sessionId, jti: nextJti, exp },
+        { userId, channel, sessionId, jti: nextJti, exp, passwordVersion },
         { secret: this.refreshSecret },
       ),
     ]);
