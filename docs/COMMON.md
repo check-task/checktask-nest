@@ -9,7 +9,7 @@
 
 ```
 src/common/
-├── auth/                       # 전역 토큰 "검증" (발급은 auth 도메인)
+├── auth/                       # 토큰 발급·검증, 세션 갱신과 인증 쿠키
 │   ├── guards/                   jwt-auth.guard.ts          (전역 인증 가드, @Public() 예외)
 │   ├── strategies/               jwt.strategy.ts            (Access Token 검증)
 │   ├── decorators/               current-user.decorator.ts / public.decorator.ts
