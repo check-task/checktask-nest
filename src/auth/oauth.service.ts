@@ -1,19 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'node:crypto';
-import { DataSource, QueryFailedError } from 'typeorm';
 import { Provider } from '../common/enums';
 import { RedisService } from '../common/redis/redis.service';
-import {
-  BadRequestError,
-  InternalServerError,
-  UnauthorizedError,
-} from '../common/response/error/custom.error';
+import { BadRequestError, InternalServerError, UnauthorizedError } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
-import { UserAgreement } from '../users/entities/user-agreement.entity';
-import { User } from '../users/entities/user.entity';
-import type { SocialAgreementDto } from './oauth.dto';
-import { createSignupDefaults } from './signup-defaults';
+import type { User } from '../users/entities/user.entity';
+import type { SocialAgreementDto } from './auth.dto';
+import { AuthRepository, DuplicateAccountEmailError } from './auth.repository';
 
 export const KAKAO_FLOW_TTL = 600;
 const STATE_PATTERN = /^(prod|local)\.[a-f0-9]{64}$/;
@@ -29,14 +23,19 @@ interface KakaoProfile {
 }
 
 @Injectable()
-export class KakaoService {
+export class OAuthService {
   constructor(
+    private readonly authRepository: AuthRepository,
+    private readonly redisService: RedisService,
     private readonly config: ConfigService,
-    private readonly redis: RedisService,
-    private readonly dataSource: DataSource,
   ) {}
 
-  start(target: unknown) {
+  /**
+   * 대상 프론트엔드를 나타내는 state와 카카오 인가 요청 URL을 생성한다.
+   * @throws BadRequestError 지원하지 않는 프론트엔드 대상
+   * @throws InternalServerError 카카오 연동 설정 누락
+   */
+  startKakao(target: unknown) {
     if (target !== undefined && target !== 'prod' && target !== 'local') {
       throw this.invalidState();
     }
@@ -53,7 +52,12 @@ export class KakaoService {
     return { url: url.toString(), state };
   }
 
-  async callback(
+  /**
+   * 웹 콜백을 검증하고 카카오 계정 및 프론트엔드 이동 URL을 결정한다.
+   * @throws BadRequestError state 불일치, 인가 코드 누락·재사용 또는 이메일 중복
+   * @throws UnauthorizedError 카카오 인증 또는 사용자 정보 확인 실패
+   */
+  async completeKakaoCallback(
     code: unknown,
     state: unknown,
     cookie: string | null,
@@ -70,7 +74,8 @@ export class KakaoService {
       );
     }
     const callbackKey = `kakao_callback:${this.digest(code)}`;
-    if (await this.redis.get(callbackKey)) throw this.duplicateCallback();
+    if (await this.redisService.get(callbackKey))
+      throw this.duplicateCallback();
     if (state !== cookie) throw this.invalidState();
 
     const url = this.frontendUrl(state.startsWith('local.') ? 'local' : 'prod');
@@ -82,7 +87,13 @@ export class KakaoService {
     });
     const secret = this.config.get<string>('KAKAO_CLIENT_SECRET');
     if (secret) params.set('client_secret', secret);
-    if (!(await this.redis.setIfNotExists(callbackKey, '1', KAKAO_FLOW_TTL))) {
+    if (
+      !(await this.redisService.setIfNotExists(
+        callbackKey,
+        '1',
+        KAKAO_FLOW_TTL,
+      ))
+    ) {
       throw this.duplicateCallback();
     }
 
@@ -102,7 +113,7 @@ export class KakaoService {
 
     if (user.deletedAt) {
       const restoreToken = randomBytes(32).toString('hex');
-      await this.redis.set(
+      await this.redisService.set(
         `kakao_restore_token:${this.digest(restoreToken)}`,
         JSON.stringify({
           userId: user.id,
@@ -120,7 +131,11 @@ export class KakaoService {
     return { url: url.toString(), user };
   }
 
-  async signinApp(accessToken: unknown) {
+  /**
+   * 카카오 SDK 토큰의 앱 ID와 사용자 ID를 확인하고 서비스 계정을 조회하거나 생성한다.
+   * @throws BadRequestError 토큰 누락·만료, 이메일 중복 또는 탈퇴 계정
+   */
+  async signinKakaoApp(accessToken: unknown) {
     if (accessToken == null || accessToken === '') {
       throw new BadRequestError(
         'TOKEN_REQUIRED',
@@ -163,16 +178,16 @@ export class KakaoService {
   }
 
   private getKakaoProfile(accessToken: string): Promise<KakaoProfile> {
-    return this.requestKakao<KakaoProfile>('https://kapi.kakao.com/v2/user/me', {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    return this.requestKakao<KakaoProfile>(
+      'https://kapi.kakao.com/v2/user/me',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
   }
 
   private async needsAgreement(userId: number): Promise<boolean> {
-    const agreed = await this.dataSource
-      .getRepository(UserAgreement)
-      .existsBy({ userId });
-    return !agreed;
+    return !(await this.authRepository.hasAgreement(userId));
   }
 
   private invalidAppToken(): BadRequestError {
@@ -182,51 +197,49 @@ export class KakaoService {
     );
   }
 
-  async agree(userId: number, dto: SocialAgreementDto): Promise<void> {
+  /**
+   * 소셜 가입 계정의 최초 약관 동의를 기록한다.
+   * @throws BadRequestError 필수 약관 미동의 또는 자체 가입 계정
+   * @throws UnauthorizedError 계정을 찾을 수 없음
+   */
+  async agreeToSocialTerms(
+    userId: number,
+    dto: SocialAgreementDto,
+  ): Promise<void> {
     if (!dto.isTermsAgreed) {
       throw new BadRequestError(
         'TERMS_REQUIRED',
         '필수 약관에 동의해야 합니다.',
       );
     }
-    await this.dataSource.transaction(async (manager) => {
-      const user = await manager.findOne(User, {
-        where: { id: userId },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!user)
-        throw new UnauthorizedError('UNAUTHORIZED', '인증 정보가 없습니다.');
-      if (!user.provider) {
-        throw new BadRequestError(
-          'NOT_SOCIAL_USER',
-          '소셜 가입 계정만 이용할 수 있습니다.',
-        );
-      }
-      const date = toKstString(new Date()).slice(0, 10);
-      await manager
-        .createQueryBuilder()
-        .insert()
-        .into(UserAgreement)
-        .values({
-          userId,
-          termsAgreedAt: date,
-          isThirdParty: dto.isThirdParty ?? false,
-          thirdPartyUpdatedAt: dto.isThirdParty ? date : null,
-          isMarketing: dto.isMarketing ?? false,
-          marketingUpdatedAt: dto.isMarketing ? date : null,
-        })
-        .orIgnore()
-        .execute();
+    const date = toKstString(new Date()).slice(0, 10);
+    const result = await this.authRepository.saveSocialAgreement(userId, {
+      termsAgreedAt: date,
+      isThirdParty: dto.isThirdParty ?? false,
+      thirdPartyUpdatedAt: dto.isThirdParty ? date : null,
+      isMarketing: dto.isMarketing ?? false,
+      marketingUpdatedAt: dto.isMarketing ? date : null,
     });
+    if (result === 'missing')
+      throw new UnauthorizedError('UNAUTHORIZED', '인증 정보가 없습니다.');
+    if (result === 'local')
+      throw new BadRequestError(
+        'NOT_SOCIAL_USER',
+        '소셜 가입 계정만 이용할 수 있습니다.',
+      );
   }
 
+  /**
+   * 카카오 회원번호로 계정을 조회하고, 최초 로그인 시 검증된 이메일로 계정을 생성한다.
+   * @throws BadRequestError 다른 계정에서 이미 사용 중인 이메일
+   * @throws UnauthorizedError 카카오 회원번호 또는 이메일 검증 실패
+   */
   private async findOrCreateUser(profile: KakaoProfile): Promise<User> {
     if (!Number.isSafeInteger(profile?.id) || (profile.id ?? 0) <= 0) {
       throw this.authFailed();
     }
     const where = { provider: Provider.KAKAO, providerId: String(profile.id) };
-    const users = this.dataSource.getRepository(User);
-    const existing = await users.findOne({ where, withDeleted: true });
+    const existing = await this.authRepository.findProviderAccount(where);
     if (existing) return existing;
 
     const account = profile.kakao_account;
@@ -242,46 +255,20 @@ export class KakaoService {
     ) {
       throw this.authFailed();
     }
-    const duplicate = await users
-      .createQueryBuilder('user')
-      .withDeleted()
-      .where('LOWER(user.email) = :email', { email })
-      .getOne();
-    if (duplicate) {
-      if (
-        duplicate.provider === where.provider &&
-        duplicate.providerId === where.providerId
-      ) {
-        return duplicate;
-      }
-      throw this.duplicateEmail();
-    }
-
     const nickname = account.profile?.nickname?.trim() || '카카오 사용자';
     const image = account.profile?.profile_image_url;
     try {
-      return await this.dataSource.transaction(async (manager) => {
-        const user = await manager.save(User, {
-          ...where,
-          email,
-          nickname: Array.from(nickname).slice(0, 30).join(''),
-          phoneNum: '',
-          profileImage:
-            image?.startsWith('https://') && image.length <= 200 ? image : null,
-        });
-        await createSignupDefaults(manager, user.id);
-        return user;
+      return await this.authRepository.createSocialAccount({
+        ...where,
+        email,
+        nickname: Array.from(nickname).slice(0, 30).join(''),
+        phoneNum: '',
+        profileImage:
+          image?.startsWith('https://') && image.length <= 200 ? image : null,
       });
     } catch (error) {
-      if (!(error instanceof QueryFailedError)) throw error;
-      const driver = error.driverError as {
-        code?: string;
-        constraint?: string;
-      };
-      if (driver.code !== '23505') throw error;
-      const concurrent = await users.findOne({ where, withDeleted: true });
-      if (concurrent) return concurrent;
-      if (driver.constraint === 'User_email_key') throw this.duplicateEmail();
+      if (error instanceof DuplicateAccountEmailError)
+        throw this.duplicateEmail();
       throw error;
     }
   }

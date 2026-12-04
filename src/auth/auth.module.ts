@@ -1,25 +1,23 @@
 import { Module } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AUTH_SESSION_ACCOUNT_LOOKUP, AuthTokenService } from '../common/auth/auth-token.service';
+import { JwtAuthModule } from '../common/auth/jwt-auth.module';
+import { RedisModule } from '../common/redis/redis.module';
 import { User } from '../users/entities/user.entity';
-import { AuthTokenService } from './auth-token.service';
 import { AuthController } from './auth.controller';
+import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
-import { KakaoController } from './oauth.controller';
-import { KakaoService } from './oauth.service';
+import { OAuthService } from './oauth.service';
 
 @Module({
-  imports: [
-    TypeOrmModule.forFeature([User]),
-    JwtModule.registerAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.getOrThrow<string>('JWT_SECRET'),
-      }),
-    }),
+  imports: [JwtAuthModule, RedisModule, TypeOrmModule.forFeature([User])],
+  controllers: [AuthController],
+  providers: [
+    AuthService,
+    OAuthService,
+    AuthRepository,
+    AuthTokenService,
+    { provide: AUTH_SESSION_ACCOUNT_LOOKUP, useExisting: AuthRepository },
   ],
-  controllers: [AuthController, KakaoController],
-  providers: [AuthService, AuthTokenService, KakaoService],
 })
 export class AuthModule {}

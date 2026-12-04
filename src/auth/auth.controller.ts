@@ -1,29 +1,26 @@
-import { Body, Controller, Header, HttpCode, Patch, Post, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ExtractJwt } from 'passport-jwt';
+import { Body, Controller, Get, Header, HttpCode, Patch, Post, Query, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiBody, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
-import { extractAccessTokenCookie, readCookie } from '../common/auth/access-token-cookie';
+import { ACCESS_TOKEN_COOKIE_OPTIONS, clearAuthCookies, extractAccessTokenCookie, readCookie, REFRESH_TOKEN_COOKIE, setAuthCookies } from '../common/auth/auth-cookie';
 import { CurrentUser, type UserPayload } from '../common/auth/decorators/current-user.decorator';
 import { Public } from '../common/auth/decorators/public.decorator';
 import { assertCookieOrigin, CookieOriginGuard } from '../common/auth/guards/cookie-origin.guard';
+import { extractBearerToken } from '../common/auth/strategies/jwt.strategy';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
-import { clearAuthCookies, REFRESH_TOKEN_COOKIE, setAuthCookies } from './auth-cookie';
-import { AuthTokenService } from './auth-token.service';
-import { SignupMultipart } from './auth.decorator';
-import { AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, SendSignupEmailDto, SigninReqDto, SigninResDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
-import { type ChangePasswordBody, changePasswordBodyPipe, type ConfirmPasswordResetBody, confirmPasswordResetBodyPipe,
-  type PasswordResetEmailBody, passwordResetEmailBodyPipe, type SigninBody, type SignupBody, signinBodyPipe, signupBodyPipe, signupProfileImagePipe,
-  type VerifyCurrentPasswordBody, verifyCurrentPasswordBodyPipe, type VerifyPasswordResetEmailBody, verifyPasswordResetEmailBodyPipe,
-} from './auth.pipe';
+import { AuthTokenService } from '../common/auth/auth-token.service';
+import { ChangePasswordBody, ConfirmPasswordResetBody, PasswordResetEmailBody, SigninBody, SignupBody, SignupMultipart, signupProfileImagePipe, VerifyCurrentPasswordBody, VerifyPasswordResetEmailBody } from './auth.decorator';
+import { AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
 import { AuthService } from './auth.service';
+import { KAKAO_FLOW_TTL, OAuthService } from './oauth.service';
 
-const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
+const STATE_COOKIE = '__Host-kakao_oauth_state';
 
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
+    private readonly oauthService: OAuthService,
     private readonly authTokens: AuthTokenService,
   ) {}
 
@@ -33,7 +30,7 @@ export class AuthController {
   @ApiOperation({ summary: '자체 회원가입' })
   @SignupMultipart()
   async signup(
-    @Body(signupBodyPipe) body: SignupBody,
+    @SignupBody body: Readonly<SignupDto>,
     @UploadedFile(signupProfileImagePipe)
     profileImage?: { buffer: Buffer; mimetype: string },
   ) {
@@ -84,7 +81,7 @@ export class AuthController {
   @ApiBody({ type: SigninReqDto })
   @UseGuards(CookieOriginGuard)
   async loginByEmail(
-    @Body(signinBodyPipe) dto: SigninBody,
+    @SigninBody dto: Readonly<SigninReqDto>,
     @Res({ passthrough: true }) response: Response,
   ): Promise<{ message: string; data: SigninResDto }> {
     const { user, passwordVersion } =
@@ -103,7 +100,7 @@ export class AuthController {
   @ApiOperation({ summary: '모바일 자체 로그인' })
   @ApiBody({ type: SigninReqDto })
   async loginByEmailForApp(
-    @Body(signinBodyPipe) dto: SigninBody,
+    @SigninBody dto: Readonly<SigninReqDto>,
   ): Promise<{ message: string; data: AppSigninResDto }> {
     const { user, passwordVersion } =
       await this.authService.verifyEmailCredentials(dto.email, dto.password);
@@ -190,12 +187,9 @@ export class AuthController {
   @ApiBody({ type: VerifyCurrentPasswordDto })
   async verifyCurrentPassword(
     @CurrentUser() user: UserPayload,
-    @Body(verifyCurrentPasswordBodyPipe) dto: VerifyCurrentPasswordBody,
+    @VerifyCurrentPasswordBody dto: Readonly<VerifyCurrentPasswordDto>,
   ) {
-    await this.authService.verifyCurrentPassword(
-      user.id,
-      dto.password,
-    );
+    await this.authService.verifyCurrentPassword(user.id, dto.password);
     return { message: '비밀번호가 확인되었습니다.', data: null };
   }
 
@@ -207,7 +201,7 @@ export class AuthController {
   @ApiBody({ type: ChangePasswordDto })
   async changePassword(
     @CurrentUser() user: UserPayload,
-    @Body(changePasswordBodyPipe) dto: ChangePasswordBody,
+    @ChangePasswordBody dto: Readonly<ChangePasswordDto>,
     @Res({ passthrough: true }) response: Response,
   ) {
     await this.authService.changePassword(
@@ -228,7 +222,7 @@ export class AuthController {
   @ApiOperation({ summary: '비번 찾기 인증코드 발송' })
   @ApiBody({ type: SendSignupEmailDto })
   async sendPasswordResetEmail(
-    @Body(passwordResetEmailBodyPipe) dto: PasswordResetEmailBody,
+    @PasswordResetEmailBody dto: Readonly<SendSignupEmailDto>,
   ) {
     await this.authService.sendPasswordResetEmail(dto.email);
     return {
@@ -244,7 +238,7 @@ export class AuthController {
   @ApiOperation({ summary: '비번 찾기 인증코드 검증' })
   @ApiBody({ type: VerifyEmailDto })
   async verifyPasswordResetEmail(
-    @Body(verifyPasswordResetEmailBodyPipe) dto: VerifyPasswordResetEmailBody,
+    @VerifyPasswordResetEmailBody dto: Readonly<VerifyEmailDto>,
   ) {
     const resetToken = await this.authService.verifyPasswordResetEmail(
       dto.email,
@@ -260,12 +254,98 @@ export class AuthController {
   @ApiOperation({ summary: '자체 계정 비밀번호 찾기' })
   @ApiBody({ type: ConfirmPasswordResetDto })
   async confirmPasswordReset(
-    @Body(confirmPasswordResetBodyPipe) dto: ConfirmPasswordResetBody,
+    @ConfirmPasswordResetBody dto: Readonly<ConfirmPasswordResetDto>,
   ) {
-    await this.authService.confirmPasswordReset(dto.resetToken, dto.newPassword);
+    await this.authService.confirmPasswordReset(
+      dto.resetToken,
+      dto.newPassword,
+    );
     return {
       message: '비밀번호가 재설정되었습니다. 새 비밀번호로 로그인해 주세요.',
       data: null,
     };
+  }
+
+  @Public()
+  @Get('kakao')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '카카오 웹 로그인 시작' })
+  @ApiQuery({ name: 'state', required: false, enum: ['prod', 'local'] })
+  startKakao(@Query('state') target: unknown, @Res() response: Response): void {
+    const { url, state } = this.oauthService.startKakao(target);
+    response.cookie(STATE_COOKIE, state, {
+      ...ACCESS_TOKEN_COOKIE_OPTIONS,
+      maxAge: KAKAO_FLOW_TTL * 1000,
+    });
+    response.redirect(url);
+  }
+
+  @Public()
+  @Get('kakao/callback')
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ summary: '카카오 웹 로그인 콜백' })
+  @ApiQuery({ name: 'code', required: true, type: String })
+  @ApiQuery({ name: 'state', required: true, type: String })
+  async completeKakaoCallback(
+    @Query('code') code: unknown,
+    @Query('state') state: unknown,
+    @Query('error') error: unknown,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const result = await this.oauthService.completeKakaoCallback(
+      code,
+      state,
+      readCookie(request, STATE_COOKIE),
+      error,
+    );
+    if (result.user) {
+      const { id, passwordVersion } = result.user;
+      setAuthCookies(
+        response,
+        await this.authTokens.issueWeb(id, passwordVersion),
+      );
+    } else {
+      clearAuthCookies(response);
+    }
+    response.clearCookie(STATE_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
+    response.redirect(result.url);
+  }
+
+  @Public()
+  @Post('app/signin/kakao')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '카카오 앱 로그인' })
+  async signinKakaoApp(@Body() dto: KakaoAppSigninDto) {
+    const { user, isNewUser } = await this.oauthService.signinKakaoApp(
+      dto.kakaoAccessToken,
+    );
+    const { id, email, nickname, passwordVersion } = user;
+    const { accessToken, refreshToken, accessTokenExpireIn } =
+      await this.authTokens.issueApp(id, passwordVersion);
+    return {
+      message: '카카오 앱 로그인이 완료되었습니다.',
+      data: {
+        accessToken,
+        refreshToken,
+        accessTokenExpireIn,
+        isNewUser,
+        user: { id, email, nickname },
+      },
+    };
+  }
+
+  @Post('agreement')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '소셜 회원 최초 이용약관 동의' })
+  async agreeToSocialTerms(
+    @CurrentUser() user: UserPayload,
+    @Body() dto: SocialAgreementDto,
+  ) {
+    await this.oauthService.agreeToSocialTerms(user.id, dto);
+    return { message: '약관 동의가 완료되었습니다.', data: null };
   }
 }

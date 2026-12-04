@@ -2,12 +2,10 @@ import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { compare, hash } from 'bcrypt';
-import { DataSource } from 'typeorm';
+import { DataSource, QueryFailedError } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  RESERVE_EMAIL_CODE,
-  VERIFY_EMAIL_CODE,
-} from '../../../src/auth/auth-email.script';
+import { RESERVE_EMAIL_CODE, VERIFY_EMAIL_CODE } from '../../../src/auth/auth-email.script';
+import { AuthRepository } from '../../../src/auth/auth.repository';
 import { AuthService } from '../../../src/auth/auth.service';
 import { MailService } from '../../../src/common/mail/mail.service';
 import { RedisService } from '../../../src/common/redis/redis.service';
@@ -44,6 +42,7 @@ describe('AuthService.signup', () => {
     vi.clearAllMocks();
     const module = await Test.createTestingModule({
       providers: [
+        AuthRepository,
         AuthService,
         {
           provide: ConfigService,
@@ -86,12 +85,26 @@ describe('AuthService.signup', () => {
     expect(redis.del).toHaveBeenCalledWith(redis.get.mock.calls[0][0]);
   });
 
+  it('가입 경쟁으로 이메일 제약에 걸리면 기존 중복 응답을 반환한다', async () => {
+    const driverError = Object.assign(new Error('duplicate email'), {
+      code: '23505',
+      constraint: 'User_email_key',
+    });
+    transaction.mockRejectedValueOnce(new QueryFailedError('INSERT', [], driverError));
+
+    await expect(service.signup(dto)).rejects.toMatchObject({
+      errorCode: 'EMAIL_DUPLICATE',
+    });
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
   it('DB 저장이 실패하면 업로드한 이미지를 정리하고 인증 상태를 유지한다', async () => {
-    transaction.mockRejectedValueOnce(new Error('DB unavailable'));
+    const error = new Error('DB unavailable');
+    transaction.mockRejectedValueOnce(error);
 
     await expect(
       service.signup(dto, { buffer: Buffer.alloc(1), mimetype: 'image/png' }),
-    ).rejects.toMatchObject({ errorCode: 'SIGNUP_FAILED' });
+    ).rejects.toBe(error);
     expect(s3.delete).toHaveBeenCalledWith('profile/example');
     expect(redis.del).not.toHaveBeenCalled();
   });
@@ -113,11 +126,14 @@ describe('AuthService.changePassword', () => {
       where: vi.fn().mockReturnThis(),
       getOne: async () => ({ ...user }),
     };
-    const update = vi.fn(async (where: Partial<User>, changes: Partial<User>) => {
-      if (where.passwordVersion !== user.passwordVersion) return { affected: 0 };
-      Object.assign(user, changes);
-      return { affected: 1 };
-    });
+    const update = vi.fn(
+      async (where: Partial<User>, changes: Partial<User>) => {
+        if (where.passwordVersion !== user.passwordVersion)
+          return { affected: 0 };
+        Object.assign(user, changes);
+        return { affected: 1 };
+      },
+    );
     const verifications = new Map<string, string>();
     const redis = {
       set: vi.fn(async (key: string, version: string) => {
@@ -131,8 +147,12 @@ describe('AuthService.changePassword', () => {
     };
     const module = await Test.createTestingModule({
       providers: [
+        AuthRepository,
         AuthService,
-        { provide: ConfigService, useValue: { getOrThrow: () => 'test-secret' } },
+        {
+          provide: ConfigService,
+          useValue: { getOrThrow: () => 'test-secret' },
+        },
         { provide: RedisService, useValue: redis },
         { provide: MailService, useValue: {} },
         { provide: S3Service, useValue: {} },
@@ -168,7 +188,9 @@ describe('AuthService.changePassword', () => {
       service.changePassword(user.id, currentPassword, newPassword),
       service.changePassword(user.id, currentPassword, newPassword),
     ]);
-    expect(attempts.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(
+      attempts.filter(({ status }) => status === 'fulfilled'),
+    ).toHaveLength(1);
     expect(update).toHaveBeenCalledTimes(1);
     expect(user.passwordVersion).toBe(1);
     await expect(compare(newPassword, user.password)).resolves.toBe(true);
@@ -209,18 +231,26 @@ describe('AuthService password reset', () => {
             if (value !== args[0]) return 'invalid';
           }
           values.delete(keys[0]);
-          return script === VERIFY_EMAIL_CODE ? 'verified' : value ?? null;
+          return script === VERIFY_EMAIL_CODE ? 'verified' : (value ?? null);
         },
       ),
     };
-    const send = vi.fn(async (_email: string, _subject: string, _html: string) => {});
+    const send = vi.fn(
+      async (_email: string, _subject: string, _html: string) => {},
+    );
     const update = vi.fn(
-      async (_where: Partial<User>, _changes: Partial<User>) => ({ affected: 1 }),
+      async (_where: Partial<User>, _changes: Partial<User>) => ({
+        affected: 1,
+      }),
     );
     const module = await Test.createTestingModule({
       providers: [
+        AuthRepository,
         AuthService,
-        { provide: ConfigService, useValue: { getOrThrow: () => 'test-secret' } },
+        {
+          provide: ConfigService,
+          useValue: { getOrThrow: () => 'test-secret' },
+        },
         { provide: RedisService, useValue: redis },
         { provide: MailService, useValue: { send } },
         { provide: S3Service, useValue: {} },
@@ -269,8 +299,9 @@ describe('AuthService password reset', () => {
       expect.objectContaining(account),
       expect.objectContaining({ passwordVersion: 4 }),
     );
-    await expect(compare('NewPass!23', update.mock.calls[0][1].password!))
-      .resolves.toBe(true);
+    await expect(
+      compare('NewPass!23', update.mock.calls[0][1].password!),
+    ).resolves.toBe(true);
     await expect(
       service.confirmPasswordReset(resetToken, 'AnotherPass!23'),
     ).rejects.toMatchObject({ errorCode: 'INVALID_TOKEN' });
