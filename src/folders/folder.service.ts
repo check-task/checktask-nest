@@ -264,6 +264,44 @@ export class FolderService {
   }
 
   /**
+   * 과제를 넣을 폴더 ID를 구한다. (과제 생성·참여·수정에서 사용)
+   * folderId가 없으면 "지정안함" 폴더, 있으면 본인 폴더인지 확인해 ID를 반환한다.
+   * @throws NotFoundError(DEFAULT_FOLDER_NOT_FOUND) - 기본 폴더가 없을 때
+   * @throws NotFoundError(FOLDER_NOT_FOUND) - 폴더가 없을 때
+   * @throws ForbiddenError(FORBIDDEN_FOLDER) - 다른 사용자의 폴더일 때
+   */
+  async resolveFolderId(
+    userId: number,
+    folderId: number | null | undefined,
+  ): Promise<number> {
+    if (folderId === null || folderId === undefined) {
+      const defaultFolder = await this.folderRepository.findOne({
+        where: { userId, folderTitle: DEFAULT_FOLDER_TITLE },
+        select: { id: true },
+      });
+      if (!defaultFolder) {
+        throw new NotFoundError(
+          'DEFAULT_FOLDER_NOT_FOUND',
+          '기본 폴더가 존재하지 않습니다.',
+        );
+      }
+      return defaultFolder.id;
+    }
+
+    const folder = await this.folderRepository.findOne({
+      where: { id: folderId },
+      select: { id: true, userId: true },
+    });
+    if (!folder) {
+      throw new NotFoundError('FOLDER_NOT_FOUND', '폴더가 존재하지 않습니다.');
+    }
+    if (folder.userId !== userId) {
+      throw new ForbiddenError('FORBIDDEN_FOLDER', '본인 폴더가 아닙니다.');
+    }
+    return folder.id;
+  }
+
+  /**
    * 내 폴더인지 확인하고 반환한다. 기본 폴더는 수정·삭제할 수 없다.
    * @param action 에러 문구에 쓸 동작
    */
