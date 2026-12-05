@@ -10,5 +10,6 @@ import { FolderService } from './folder.service';
   imports: [TypeOrmModule.forFeature([Folder, Member])],
   controllers: [FolderController],
   providers: [FolderService],
+  exports: [FolderService],
 })
 export class FolderModule {}

@@ -1,7 +1,7 @@
 import { DataSource, Repository } from 'typeorm';
 import { SubTaskStatus, TaskStatus, TaskType } from '../../../src/common/enums';
 import { CustomError } from '../../../src/common/response/error/custom.error';
-import { Folder } from '../../../src/folders/folder.entity';
+import { FolderService } from '../../../src/folders/folder.service';
 import { ReferenceService } from '../../../src/references/reference.service';
 import { Member } from '../../../src/tasks/entities/member.entity';
 import { SubTaskAssignee } from '../../../src/tasks/entities/sub-task-assignee.entity';
@@ -14,7 +14,7 @@ import {
   TaskService,
   calculateProgressRate,
 } from '../../../src/tasks/task.service';
-import { User } from '../../../src/users/entities/user.entity';
+import { UserService } from '../../../src/users/user.service';
 
 const createRepository = () => ({
   findOne: vi.fn(),
@@ -65,6 +65,8 @@ describe('TaskService', () => {
   let manager: Record<string, ReturnType<typeof vi.fn>>;
   let alarmService: Record<string, ReturnType<typeof vi.fn>>;
   let referenceService: Record<string, ReturnType<typeof vi.fn>>;
+  let userService: Record<string, ReturnType<typeof vi.fn>>;
+  let folderService: Record<string, ReturnType<typeof vi.fn>>;
   let service: TaskService;
   let nextId: number;
 
@@ -75,11 +77,7 @@ describe('TaskService', () => {
       subTask: createRepository(),
       member: createRepository(),
       taskPriority: createRepository(),
-      user: createRepository(),
-      folder: createRepository(),
     };
-    repositories.user.exists.mockResolvedValue(true);
-    repositories.folder.findOne.mockResolvedValue({ id: 7, userId: USER_ID });
     manager = {
       create: vi.fn((_: unknown, data: object) => ({ ...data })),
       save: vi.fn(async (entity: object | object[]) =>
@@ -107,6 +105,8 @@ describe('TaskService', () => {
       createForTask: vi.fn(),
       findAllByTaskId: vi.fn(),
     };
+    userService = { assertUserExists: vi.fn() };
+    folderService = { resolveFolderId: vi.fn().mockResolvedValue(7) };
     const dataSource = {
       transaction: vi.fn((work: (m: unknown) => unknown) => work(manager)),
     } as unknown as DataSource;
@@ -119,10 +119,10 @@ describe('TaskService', () => {
       asRepository<SubTask>('subTask'),
       asRepository<Member>('member'),
       asRepository<TaskPriority>('taskPriority'),
-      asRepository<User>('user'),
-      asRepository<Folder>('folder'),
       alarmService as unknown as AlarmService,
       referenceService as unknown as ReferenceService,
+      userService as unknown as UserService,
+      folderService as unknown as FolderService,
     );
   });
 
@@ -182,8 +182,10 @@ describe('TaskService', () => {
         folderId,
       });
 
-    it('사용자가 없으면 USER_NOT_FOUND', async () => {
-      repositories.user.exists.mockResolvedValue(false);
+    it('완료 과제 조회 전에 사용자 존재를 확인한다 (UserService)', async () => {
+      userService.assertUserExists.mockRejectedValue(
+        Object.assign(new Error(), { errorCode: 'USER_NOT_FOUND' }),
+      );
       expect(
         await errorCodeOf(
           service.getCompletedTasks(
@@ -192,30 +194,18 @@ describe('TaskService', () => {
           ),
         ),
       ).toBe('USER_NOT_FOUND');
+      expect(userService.assertUserExists).toHaveBeenCalledWith(USER_ID);
     });
 
-    it('folderId가 없으면 "지정안함" 폴더를 쓴다', async () => {
+    it('과제를 넣을 폴더는 FolderService로 구한다', async () => {
       await service.createTask(createDto(null), USER_ID);
-      expect(repositories.folder.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { userId: USER_ID, folderTitle: '지정안함' },
-        }),
-      );
+      expect(folderService.resolveFolderId).toHaveBeenCalledWith(USER_ID, null);
     });
 
-    it('기본 폴더가 없으면 DEFAULT_FOLDER_NOT_FOUND', async () => {
-      repositories.folder.findOne.mockResolvedValue(null);
-      expect(await errorCodeOf(service.createTask(createDto(), USER_ID))).toBe(
-        'DEFAULT_FOLDER_NOT_FOUND',
+    it('폴더 확인에서 실패하면 그 에러를 그대로 던진다', async () => {
+      folderService.resolveFolderId.mockRejectedValue(
+        Object.assign(new Error(), { errorCode: 'FORBIDDEN_FOLDER' }),
       );
-    });
-
-    it('폴더가 없으면 FOLDER_NOT_FOUND, 다른 사용자 폴더면 FORBIDDEN_FOLDER', async () => {
-      repositories.folder.findOne.mockResolvedValueOnce(null);
-      expect(await errorCodeOf(service.createTask(createDto(3), USER_ID))).toBe(
-        'FOLDER_NOT_FOUND',
-      );
-      repositories.folder.findOne.mockResolvedValueOnce({ id: 3, userId: 2 });
       expect(await errorCodeOf(service.createTask(createDto(3), USER_ID))).toBe(
         'FORBIDDEN_FOLDER',
       );
@@ -232,9 +222,7 @@ describe('TaskService', () => {
 
     it('지정한 폴더가 본인 폴더인지 확인한다', async () => {
       await service.createTask(dto({ folderId: 3 }), USER_ID);
-      expect(repositories.folder.findOne).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 3 } }),
-      );
+      expect(folderService.resolveFolderId).toHaveBeenCalledWith(USER_ID, 3);
       expect(manager.create).toHaveBeenCalledWith(
         Member,
         expect.objectContaining({ folderId: 7, role: false }),

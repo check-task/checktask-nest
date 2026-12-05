@@ -142,6 +142,20 @@ export class UserService {
   }
 
   /**
+   * 사용자 존재 확인 (다른 도메인에서도 사용)
+   * @throws NotFoundError(USER_NOT_FOUND) - 사용자가 없을 때
+   */
+  async assertUserExists(userId: number): Promise<void> {
+    const exists = await this.userRepository.exists({ where: { id: userId } });
+    if (!exists) {
+      throw new NotFoundError(
+        'USER_NOT_FOUND',
+        '해당 사용자를 찾을 수 없습니다.',
+      );
+    }
+  }
+
+  /**
    * DB의 profile_image를 응답용 URL로 바꾼다.
    * 레거시 데이터는 전체 URL, 이관 후 데이터는 S3 key가 저장되어 있다.
    */
