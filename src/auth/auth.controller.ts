@@ -9,7 +9,7 @@ import { extractBearerToken } from '../common/auth/strategies/jwt.strategy';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
 import { AuthTokenService } from '../common/auth/auth-token.service';
 import { ChangePasswordBody, ConfirmPasswordResetBody, PasswordResetEmailBody, SigninBody, SignupBody, SignupMultipart, signupProfileImagePipe, VerifyCurrentPasswordBody, VerifyPasswordResetEmailBody } from './auth.decorator';
-import { AppleAppSigninDto, AppleCallbackDto, AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
+import { AppleAppSigninDto, AppleCallbackDto, AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, OAuthAppSigninResDto, OAuthCallbackDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
 import { AuthService } from './auth.service';
 import { KAKAO_FLOW_TTL, OAuthService } from './oauth.service';
 
@@ -292,12 +292,8 @@ export class AuthController {
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
   @ApiOperation({ summary: '카카오 웹 로그인 콜백' })
-  @ApiQuery({ name: 'code', required: true, type: String })
-  @ApiQuery({ name: 'state', required: true, type: String })
   async completeKakaoCallback(
-    @Query('code') code: unknown,
-    @Query('state') state: unknown,
-    @Query('error') error: unknown,
+    @Query() { code, state, error }: OAuthCallbackDto,
     @Req() request: Request,
     @Res() response: Response,
   ): Promise<void> {
@@ -325,7 +321,9 @@ export class AuthController {
   @HttpCode(SUCCESS_CODE.OK.status)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: '카카오 앱 로그인' })
-  async signinKakaoApp(@Body() dto: KakaoAppSigninDto) {
+  async signinKakaoApp(
+    @Body() dto: KakaoAppSigninDto,
+  ): Promise<{ message: string; data: OAuthAppSigninResDto & AppSigninResDto }> {
     const { user, isNewUser } = await this.oauthService.signinKakaoApp(
       dto.kakaoAccessToken,
     );
@@ -383,7 +381,9 @@ export class AuthController {
   @HttpCode(SUCCESS_CODE.OK.status)
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: '애플 앱 로그인' })
-  async signinAppleApp(@Body() dto: AppleAppSigninDto = {}) {
+  async signinAppleApp(
+    @Body() dto: AppleAppSigninDto = {},
+  ): Promise<{ message: string; data: OAuthAppSigninResDto }> {
     const { user, isNewUser } = await this.oauthService.signinAppleApp(
       dto.identityToken,
       dto.user,

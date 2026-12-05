@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
 import { Allow, IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
 
 export class SendSignupEmailDto {
@@ -86,6 +86,15 @@ export class AppSigninResDto extends AppRefreshResDto {
   user: SigninUserDto;
 }
 
+export class OAuthAppSigninResDto extends PickType(AppSigninResDto, [
+  'accessToken',
+  'refreshToken',
+  'user',
+] as const) {
+  @ApiProperty()
+  isNewUser: boolean;
+}
+
 export class VerifyCurrentPasswordDto {
   @ApiProperty({ format: 'password', minLength: 1 })
   @IsString()
@@ -122,14 +131,10 @@ export class KakaoAppSigninDto {
   kakaoAccessToken?: unknown;
 }
 
-export class AppleCallbackDto {
+export class OAuthCallbackDto {
   @ApiProperty({ type: String })
   @Allow()
   code?: unknown;
-
-  @ApiProperty({ type: String })
-  @Allow()
-  id_token?: unknown;
 
   @ApiProperty({ type: String })
   @Allow()
@@ -137,11 +142,17 @@ export class AppleCallbackDto {
 
   @ApiPropertyOptional({ type: String })
   @Allow()
-  user?: unknown;
+  error?: unknown;
+}
+
+export class AppleCallbackDto extends OAuthCallbackDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  id_token?: unknown;
 
   @ApiPropertyOptional({ type: String })
   @Allow()
-  error?: unknown;
+  user?: unknown;
 }
 
 export class AppleAppSigninDto {

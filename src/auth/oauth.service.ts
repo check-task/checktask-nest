@@ -6,7 +6,7 @@ import { RedisService } from '../common/redis/redis.service';
 import { BadRequestError, CustomError, InternalServerError, UnauthorizedError } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
 import type { User } from '../users/entities/user.entity';
-import type { SocialAgreementDto } from './auth.dto';
+import type { AppleCallbackDto, SocialAgreementDto } from './auth.dto';
 import { AuthRepository, DuplicateAccountEmailError } from './auth.repository';
 
 export const KAKAO_FLOW_TTL = 600;
@@ -59,7 +59,7 @@ export class OAuthService {
   }
 
   async completeAppleCallback(
-    body: { code?: unknown; id_token?: unknown; state?: unknown; user?: unknown; error?: unknown },
+    body: AppleCallbackDto,
     cookie: string | null,
   ) {
     const { state, code, id_token: identityToken, user, error } = body;
