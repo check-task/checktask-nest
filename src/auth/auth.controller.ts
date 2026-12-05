@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, HttpCode, Patch, Post, Query, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { ACCESS_TOKEN_COOKIE_OPTIONS, clearAuthCookies, extractAccessTokenCookie, readCookie, REFRESH_TOKEN_COOKIE, setAuthCookies } from '../common/auth/auth-cookie';
 import { CurrentUser, type UserPayload } from '../common/auth/decorators/current-user.decorator';
@@ -9,11 +9,18 @@ import { extractBearerToken } from '../common/auth/strategies/jwt.strategy';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
 import { AuthTokenService } from '../common/auth/auth-token.service';
 import { ChangePasswordBody, ConfirmPasswordResetBody, PasswordResetEmailBody, SigninBody, SignupBody, SignupMultipart, signupProfileImagePipe, VerifyCurrentPasswordBody, VerifyPasswordResetEmailBody } from './auth.decorator';
-import { AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
+import { AppleAppSigninDto, AppleCallbackDto, AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
 import { AuthService } from './auth.service';
 import { KAKAO_FLOW_TTL, OAuthService } from './oauth.service';
 
 const STATE_COOKIE = '__Host-kakao_oauth_state';
+const APPLE_STATE_COOKIE = '__Host-apple_oauth_state';
+const APPLE_STATE_COOKIE_OPTIONS = {
+  ...ACCESS_TOKEN_COOKIE_OPTIONS,
+  // Apple이 다른 사이트에서 form_post 콜백을 보낸다.
+  sameSite: 'none' as const,
+};
+const APPLE_FLOW_TTL_MS = 600_000;
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -334,6 +341,58 @@ export class AuthController {
         isNewUser,
         user: { id, email, nickname },
       },
+    };
+  }
+
+  @Public()
+  @Get('apple')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '애플 웹 로그인 시작' })
+  @ApiQuery({ name: 'state', required: false, enum: ['prod', 'local'] })
+  startApple(@Query('state') target: unknown, @Res() response: Response): void {
+    const { url, state } = this.oauthService.startApple(target);
+    response.cookie(APPLE_STATE_COOKIE, state, {
+      ...APPLE_STATE_COOKIE_OPTIONS,
+      maxAge: APPLE_FLOW_TTL_MS,
+    });
+    response.redirect(url);
+  }
+
+  @Public()
+  @Post('apple/callback')
+  @Header('Cache-Control', 'no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @ApiOperation({ summary: '애플 웹 로그인 콜백' })
+  @ApiConsumes('application/x-www-form-urlencoded')
+  async completeAppleCallback(
+    @Body() body: AppleCallbackDto = {},
+    @Req() request: Request,
+    @Res() response: Response,
+  ): Promise<void> {
+    const { user, url } = await this.oauthService.completeAppleCallback(
+      body,
+      readCookie(request, APPLE_STATE_COOKIE),
+    );
+    setAuthCookies(response, await this.authTokens.issueWeb(user.id, user.passwordVersion));
+    response.clearCookie(APPLE_STATE_COOKIE, APPLE_STATE_COOKIE_OPTIONS);
+    response.redirect(303, url);
+  }
+
+  @Public()
+  @Post('app/signin/apple')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '애플 앱 로그인' })
+  async signinAppleApp(@Body() dto: AppleAppSigninDto = {}) {
+    const { user, isNewUser } = await this.oauthService.signinAppleApp(
+      dto.identityToken,
+      dto.user,
+    );
+    const { id, email, nickname, passwordVersion } = user;
+    const { accessToken, refreshToken } = await this.authTokens.issueApp(id, passwordVersion);
+    return {
+      message: '애플 앱 로그인이 완료되었습니다.',
+      data: { accessToken, refreshToken, isNewUser, user: { id, email, nickname } },
     };
   }
 

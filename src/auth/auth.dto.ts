@@ -122,6 +122,38 @@ export class KakaoAppSigninDto {
   kakaoAccessToken?: unknown;
 }
 
+export class AppleCallbackDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  code?: unknown;
+
+  @ApiProperty({ type: String })
+  @Allow()
+  id_token?: unknown;
+
+  @ApiProperty({ type: String })
+  @Allow()
+  state?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  user?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  error?: unknown;
+}
+
+export class AppleAppSigninDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  identityToken?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  user?: unknown;
+}
+
 export class SocialAgreementDto {
   @ApiProperty()
   @ValidateIf((_dto, value: unknown) => value !== undefined)

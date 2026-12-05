@@ -1,16 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify, type JsonWebKey } from 'node:crypto';
 import { Provider } from '../common/enums';
 import { RedisService } from '../common/redis/redis.service';
-import { BadRequestError, InternalServerError, UnauthorizedError } from '../common/response/error/custom.error';
+import { BadRequestError, CustomError, InternalServerError, UnauthorizedError } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
 import type { User } from '../users/entities/user.entity';
 import type { SocialAgreementDto } from './auth.dto';
 import { AuthRepository, DuplicateAccountEmailError } from './auth.repository';
 
 export const KAKAO_FLOW_TTL = 600;
+export const APPLE_FLOW_TTL = 600;
+const APPLE_ISSUER = 'https://appleid.apple.com';
 const STATE_PATTERN = /^(prod|local)\.[a-f0-9]{64}$/;
+
+type AppleClaims = {
+  sub: string;
+  email?: unknown;
+  email_verified?: unknown;
+  nonce?: unknown;
+};
 
 interface KakaoProfile {
   id?: number;
@@ -29,6 +38,196 @@ export class OAuthService {
     private readonly redisService: RedisService,
     private readonly config: ConfigService,
   ) {}
+
+  startApple(target: unknown) {
+    if (target !== undefined && target !== 'prod' && target !== 'local') {
+      throw this.invalidState();
+    }
+    this.appleFrontendUrl(target === 'local');
+    const state = `${target ?? 'prod'}.${randomBytes(32).toString('hex')}`;
+    const url = new URL('/auth/authorize', APPLE_ISSUER);
+    url.search = new URLSearchParams({
+      client_id: this.requiredConfig('APPLE_WEB_CLIENT_ID'),
+      redirect_uri: this.requiredConfig('APPLE_REDIRECT_URI'),
+      response_type: 'code id_token',
+      response_mode: 'form_post',
+      scope: 'name email',
+      state,
+      nonce: this.digest(state),
+    }).toString();
+    return { url: url.toString(), state };
+  }
+
+  async completeAppleCallback(
+    body: { code?: unknown; id_token?: unknown; state?: unknown; user?: unknown; error?: unknown },
+    cookie: string | null,
+  ) {
+    const { state, code, id_token: identityToken, user, error } = body;
+    if (typeof state !== 'string' || !STATE_PATTERN.test(state) || state !== cookie) {
+      throw this.invalidState();
+    }
+    if (error !== undefined) {
+      throw new BadRequestError('APPLE_AUTH_CANCELLED', 'Apple 로그인이 취소되었습니다.');
+    }
+    if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
+      throw new BadRequestError('INVALID_APPLE_CALLBACK', 'Apple 인증 코드가 올바르지 않습니다.');
+    }
+    const url = this.appleFrontendUrl(state.startsWith('local.'));
+    const nickname = this.appleNickname(user);
+    const clientId = this.requiredConfig('APPLE_WEB_CLIENT_ID');
+    const nonce = this.digest(state);
+    const keys = await this.appleKeys();
+    const claims = this.verifyAppleToken(identityToken, clientId, keys, nonce);
+    const exchanged = await this.requestApple<{ id_token?: unknown }>('/auth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: this.requiredConfig('APPLE_CLIENT_SECRET'),
+        redirect_uri: this.requiredConfig('APPLE_REDIRECT_URI'),
+        grant_type: 'authorization_code',
+        code,
+      }),
+    });
+    const confirmed = this.verifyAppleToken(exchanged?.id_token, clientId, keys);
+    if (claims.sub !== confirmed.sub) throw this.invalidAppleToken();
+
+    const result = await this.signinAppleAccount(claims, nickname);
+    url.searchParams.set('isNewUser', String(result.isNewUser));
+    return { user: result.user, url: url.toString() };
+  }
+
+  async signinAppleApp(identityToken: unknown, user: unknown) {
+    if (identityToken === undefined || identityToken === null || identityToken === '') {
+      throw new BadRequestError('TOKEN_REQUIRED', 'Apple 토큰을 입력해주세요.');
+    }
+    if (typeof identityToken !== 'string') {
+      throw new BadRequestError('INVALID_APPLE_REQUEST', 'Apple 토큰 형식이 올바르지 않습니다.');
+    }
+    const nickname = this.appleNickname(user);
+    const clientId = this.requiredConfig('APPLE_APP_CLIENT_ID');
+    const claims = this.verifyAppleToken(identityToken, clientId, await this.appleKeys());
+    return this.signinAppleAccount(claims, nickname);
+  }
+
+  private async signinAppleAccount(claims: AppleClaims, nickname?: string) {
+    const key = { provider: Provider.APPLE, providerId: claims.sub };
+    let user = await this.authRepository.findProviderAccount(key);
+    if (!user) {
+      const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
+      if (
+        (claims.email_verified !== true && claims.email_verified !== 'true') ||
+        !/^[^\s@]+@[^\s@]+$/.test(email) ||
+        email.length > 50
+      ) {
+        throw this.invalidAppleToken();
+      }
+      try {
+        user = await this.authRepository.createSocialAccount({
+          ...key,
+          email,
+          nickname: nickname || Array.from(email.split('@')[0]).slice(0, 30).join(''),
+          phoneNum: '',
+          profileImage: null,
+          password: null,
+        });
+      } catch (error) {
+        if (error instanceof DuplicateAccountEmailError) {
+          throw new CustomError(409, 'EMAIL_ALREADY_EXISTS', '이미 가입된 이메일입니다.');
+        }
+        throw error;
+      }
+    }
+    if (user.deletedAt) {
+      throw new UnauthorizedError('ALREADY_WITHDRAWN', '이미 탈퇴한 계정입니다.');
+    }
+    return { user, isNewUser: await this.needsAgreement(user.id) };
+  }
+
+  private appleNickname(raw: unknown): string | undefined {
+    if (raw === undefined) return;
+    try {
+      if (typeof raw !== 'string' || raw.length > 4096) throw new Error();
+      const user = JSON.parse(raw) as { name?: { firstName?: unknown; lastName?: unknown } };
+      if (!user || typeof user !== 'object' || Array.isArray(user)) throw new Error();
+      const names = [user.name?.lastName, user.name?.firstName];
+      if (names.some((name) => name != null && typeof name !== 'string')) throw new Error();
+      const nickname = names.join('').replace(/[<>\p{Cc}]/gu, '').trim();
+      return Array.from(nickname).slice(0, 30).join('');
+    } catch {
+      throw new BadRequestError('INVALID_APPLE_USER', 'Apple 사용자 정보 형식이 올바르지 않습니다.');
+    }
+  }
+
+  private appleFrontendUrl(local: boolean): URL {
+    const key = local ? 'APPLE_FRONTEND_LOCAL_URL' : 'APPLE_FRONTEND_URL';
+    return new URL('/auth/apple/callback', this.requiredConfig(key));
+  }
+
+  private async appleKeys() {
+    const result = await this.requestApple<{ keys: (JsonWebKey & { kid: string })[] }>('/auth/keys');
+    if (!Array.isArray(result?.keys)) throw this.appleAuthFailed();
+    return result.keys;
+  }
+
+  private async requestApple<T>(path: '/auth/token' | '/auth/keys', request?: RequestInit): Promise<T> {
+    try {
+      const response = await fetch(new URL(path, APPLE_ISSUER), {
+        ...request,
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) return await response.json() as T;
+      if (path === '/auth/token' && response.status === 400) {
+        const body = await response.json() as { error?: string };
+        if (body.error === 'invalid_grant') throw this.invalidAppleToken();
+      }
+    } catch (error) {
+      if (error instanceof UnauthorizedError) throw error;
+      throw this.appleAuthFailed();
+    }
+    throw this.appleAuthFailed();
+  }
+
+  private verifyAppleToken(
+    token: unknown,
+    audience: string,
+    keys: Awaited<ReturnType<OAuthService['appleKeys']>>,
+    nonce?: string,
+  ): AppleClaims {
+    if (typeof token !== 'string' || token.length > 8192 ||
+        !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw this.invalidAppleToken();
+    const [header, payload, signature] = token.split('.');
+    let claims: AppleClaims & { aud?: unknown; iss?: unknown; exp?: unknown };
+    try {
+      const { alg, kid } = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+      const jwk = keys.find((key) => key?.kid === kid && key.kty === 'RSA');
+      if (alg !== 'RS256' || typeof kid !== 'string' || !jwk ||
+          !verify('RSA-SHA256', Buffer.from(`${header}.${payload}`),
+            createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(signature, 'base64url'))) {
+        throw this.invalidAppleToken();
+      }
+      claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    } catch {
+      throw this.invalidAppleToken();
+    }
+    if (!claims || claims.iss !== APPLE_ISSUER || claims.aud !== audience ||
+        typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 100 ||
+        typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) ||
+        (nonce !== undefined && claims.nonce !== nonce)) throw this.invalidAppleToken();
+    if (claims.exp <= Date.now() / 1000) {
+      throw new UnauthorizedError('APPLE_TOKEN_EXPIRED', 'Apple 토큰이 만료되었습니다.');
+    }
+    return claims;
+  }
+
+  private invalidAppleToken(): UnauthorizedError {
+    return new UnauthorizedError('INVALID_APPLE_TOKEN', '유효하지 않은 Apple 토큰입니다.');
+  }
+
+  private appleAuthFailed(): InternalServerError {
+    return new InternalServerError('APPLE_AUTH_FAILED', 'Apple 인증 중 오류가 발생했습니다.');
+  }
 
   /**
    * 대상 프론트엔드를 나타내는 state와 카카오 인가 요청 URL을 생성한다.
