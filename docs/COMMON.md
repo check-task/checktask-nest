@@ -9,7 +9,7 @@
 
 ```
 src/common/
-├── auth/                       # 전역 토큰 "검증" (발급은 auth 도메인)
+├── auth/                       # 토큰 발급·검증, 세션 갱신과 인증 쿠키
 │   ├── guards/                   jwt-auth.guard.ts          (전역 인증 가드, @Public() 예외)
 │   ├── strategies/               jwt.strategy.ts            (Access Token 검증)
 │   ├── decorators/               current-user.decorator.ts / public.decorator.ts
@@ -335,6 +335,12 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | auth | `JWT_SECRET` | ✅ | Access Token 서명 키 |
 | auth | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN` | | Access Token 만료 시간(기본 `1h`)과 Refresh 세션의 전체 유효 기간(기본 `7d`) |
 | auth | `JWT_REFRESH_SECRET` | | Refresh Token 서명 키 파생에 사용할 비밀값. 미설정 시 `JWT_SECRET`에서 용도를 분리한 키를 파생 |
+| auth | `KAKAO_CLIENT_ID` | | 카카오 웹 로그인 사용 시 REST API 키 |
+| auth | `KAKAO_APP_ID` | | 카카오 앱 로그인 사용 시 카카오 디벨로퍼스의 숫자 앱 ID |
+| auth | `KAKAO_CLIENT_SECRET` | | 카카오 로그인 Client Secret을 활성화한 경우 해당 값 |
+| auth | `KAKAO_REDIRECT_URI` | | 카카오 개발자 콘솔에 등록한 전체 콜백 URL (`/api/v1/auth/kakao/callback`) |
+| auth | `KAKAO_FRONTEND_URL` | | 웹 로그인 성공 후 이동할 전체 프론트엔드 URL |
+| auth | `KAKAO_FRONTEND_LOCAL_URL` | | 로그인 시작 시 `state=local`로 요청한 경우 사용할 프론트엔드 URL |
 | fcm | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | ✅ | 개인 키의 줄바꿈은 `\n`으로 적고 따옴표로 감쌉니다. |
 | mail | `EMAIL_USER`, `EMAIL_PASSWORD` | ✅ | Gmail 앱 비밀번호 |
 | swagger | `SWAGGER_USER`, `SWAGGER_PASSWORD` | 운영만 ✅ | 운영에서 `/docs` Basic Auth 계정 |

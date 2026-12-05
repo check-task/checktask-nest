@@ -1,14 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import {
-  IsEmail,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Length,
-  Matches,
-  MaxLength,
-} from 'class-validator';
+import { ApiProperty, ApiPropertyOptional, PickType } from '@nestjs/swagger';
+import { Allow, IsBoolean, IsEmail, IsNotEmpty, IsOptional, IsString, IsUUID, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
 
 export class SendSignupEmailDto {
   @ApiProperty({ example: 'example@example.com', maxLength: 50 })
@@ -36,6 +27,7 @@ export class SignupDto {
 
   @ApiProperty({ minLength: 8, maxLength: 20, format: 'password' })
   @IsString()
+  @Length(8, 20)
   password: string;
 
   @ApiProperty({ minLength: 1, maxLength: 30 })
@@ -94,6 +86,15 @@ export class AppSigninResDto extends AppRefreshResDto {
   user: SigninUserDto;
 }
 
+export class OAuthAppSigninResDto extends PickType(AppSigninResDto, [
+  'accessToken',
+  'refreshToken',
+  'user',
+] as const) {
+  @ApiProperty()
+  isNewUser: boolean;
+}
+
 export class VerifyCurrentPasswordDto {
   @ApiProperty({ format: 'password', minLength: 1 })
   @IsString()
@@ -122,4 +123,61 @@ export class ConfirmPasswordResetDto {
   @IsString()
   @Length(8, 20)
   newPassword: string;
+}
+
+export class KakaoAppSigninDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  kakaoAccessToken?: unknown;
+}
+
+export class OAuthCallbackDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  code?: unknown;
+
+  @ApiProperty({ type: String })
+  @Allow()
+  state?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  error?: unknown;
+}
+
+export class AppleCallbackDto extends OAuthCallbackDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  id_token?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  user?: unknown;
+}
+
+export class AppleAppSigninDto {
+  @ApiProperty({ type: String })
+  @Allow()
+  identityToken?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
+  user?: unknown;
+}
+
+export class SocialAgreementDto {
+  @ApiProperty()
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  isTermsAgreed?: boolean;
+
+  @ApiPropertyOptional({ default: false })
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  isThirdParty?: boolean;
+
+  @ApiPropertyOptional({ default: false })
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  isMarketing?: boolean;
 }

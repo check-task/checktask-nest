@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
-import { ACCESS_TOKEN_COOKIE } from '../../../../../src/common/auth/access-token-cookie';
+import { ACCESS_TOKEN_COOKIE } from '../../../../../src/common/auth/auth-cookie';
 import { UnauthorizedError } from '../../../../../src/common/response/error/custom.error';
 import { JwtStrategy } from '../../../../../src/common/auth/strategies/jwt.strategy';
 

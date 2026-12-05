@@ -5,7 +5,7 @@ import type { Request } from 'express';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Provider } from '../../enums';
 import { UnauthorizedError } from '../../response/error/custom.error';
-import { extractAccessTokenCookie } from '../access-token-cookie';
+import { extractAccessTokenCookie } from '../auth-cookie';
 import { UserPayload } from '../decorators/current-user.decorator';
 
 export type AuthChannel = 'web' | 'app';
@@ -17,12 +17,12 @@ export interface AccessTokenPayload {
   providerId: string | null;
 }
 
-const extractBearer = ExtractJwt.fromAuthHeaderAsBearerToken();
+export const extractBearerToken = ExtractJwt.fromAuthHeaderAsBearerToken();
 
 export function readAccessCredential(
   request: Request,
 ): { token: string; channel: AuthChannel } | null {
-  const bearer = extractBearer(request);
+  const bearer = extractBearerToken(request);
   if (bearer) return { token: bearer, channel: 'app' };
   const cookie = extractAccessTokenCookie(request);
   return cookie ? { token: cookie, channel: 'web' } : null;

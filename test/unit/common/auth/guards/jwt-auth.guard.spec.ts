@@ -1,6 +1,6 @@
 import type { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ACCESS_TOKEN_COOKIE } from '../../../../../src/common/auth/access-token-cookie';
+import { ACCESS_TOKEN_COOKIE } from '../../../../../src/common/auth/auth-cookie';
 import { CookieOriginGuard } from '../../../../../src/common/auth/guards/cookie-origin.guard';
 import { UnauthorizedError } from '../../../../../src/common/response/error/custom.error';
 import { JwtAuthGuard } from '../../../../../src/common/auth/guards/jwt-auth.guard';

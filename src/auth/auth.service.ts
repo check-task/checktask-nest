@@ -1,29 +1,17 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectRepository } from '@nestjs/typeorm';
 import { compare, hash } from 'bcrypt';
 import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
-import { DataSource, IsNull, Not, QueryFailedError, Repository } from 'typeorm';
 import { MailService } from '../common/mail/mail.service';
 import { RedisService } from '../common/redis/redis.service';
 import { S3Service } from '../common/s3/s3.service';
-import {
-  BadRequestError,
-  InternalServerError,
-  TooManyRequestsError,
-  UnauthorizedError,
-} from '../common/response/error/custom.error';
+import { BadRequestError, InternalServerError, TooManyRequestsError, UnauthorizedError } from '../common/response/error/custom.error';
 import { toKstString } from '../common/utils/date.util';
-import { DEFAULT_FOLDER_TITLE, Folder } from '../folders/folder.entity';
-import { UserAgreement } from '../users/entities/user-agreement.entity';
-import { UserAlarmSetting } from '../users/entities/user-alarm-setting.entity';
-import { User } from '../users/entities/user.entity';
-import {
-  REFUND_EMAIL_CODE,
-  RESERVE_EMAIL_CODE,
-  VERIFY_EMAIL_CODE,
-} from './auth-email.script';
+import type { User } from '../users/entities/user.entity';
+import { REFUND_EMAIL_CODE, RESERVE_EMAIL_CODE, VERIFY_EMAIL_CODE } from './auth-email.script';
 import { SigninUserDto, SignupDto } from './auth.dto';
+
+import { AuthRepository, DuplicateAccountEmailError } from './auth.repository';
 
 const CODE_VALIDITY_SECONDS = 120; // 발급 후 인증에 사용할 수 있는 시간
 const CODE_RETENTION_SECONDS = 600; // 미사용 코드를 만료 판정용으로 보관하는 최대 시간
@@ -49,9 +37,7 @@ export class AuthService {
   private readonly codeSecret: string;
 
   constructor(
-    @InjectRepository(User)
-    private readonly userRepository: Repository<User>,
-    private readonly dataSource: DataSource,
+    private readonly authRepository: AuthRepository,
     private readonly redisService: RedisService,
     private readonly mailService: MailService,
     private readonly s3Service: S3Service,
@@ -63,7 +49,7 @@ export class AuthService {
   /**
    * 이메일 인증을 완료한 사용자의 계정과 기본 설정을 생성한다.
    * @throws BadRequestError 이메일 인증 미완료, 중복 이메일 또는 잘못된 입력
-   * @throws InternalServerError 회원가입 저장 실패
+   * @throws Error 비밀번호 해싱, 이미지 업로드 또는 계정 저장 실패
    */
   async signup(
     dto: SignupDto,
@@ -72,99 +58,35 @@ export class AuthService {
     const email = dto.email.toLowerCase();
     const verifiedKey = this.getVerifiedEmailKey(this.getEmailKey(email));
     if (!(await this.redisService.get(verifiedKey))) {
-      throw new BadRequestError(
-        'EMAIL_NOT_VERIFIED',
-        '이메일 인증이 필요합니다.',
-      );
+      throw new BadRequestError('EMAIL_NOT_VERIFIED', '이메일 인증이 필요합니다.');
     }
     if (await this.checkEmail(email)) {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
-    this.assertPasswordByteLength(dto.password);
-
-    const password = await hash(dto.password, PASSWORD_HASH_ROUNDS).catch(
-      (error: unknown) => this.failSignup('회원가입 비밀번호 해싱 실패', error),
-    );
+    const password = await hash(dto.password, PASSWORD_HASH_ROUNDS);
     const profileImageKey = profileImage
-      ? await this.s3Service
-          .uploadProfileImage(profileImage.buffer, profileImage.mimetype)
-          .catch((error: unknown) =>
-            this.failSignup('회원가입 프로필 이미지 업로드 실패', error),
-          )
+      ? await this.s3Service.uploadProfileImage(profileImage.buffer, profileImage.mimetype)
       : null;
     const agreedDate = toKstString(new Date()).slice(0, 10);
 
     try {
-      await this.dataSource.transaction(async (manager) => {
-        const user = await manager.save(User, {
-          email,
-          password,
-          nickname: dto.nickname,
-          phoneNum: dto.phoneNum ?? '',
-          profileImage: profileImageKey,
-        });
-        await manager.insert(Folder, {
-          userId: user.id,
-          folderTitle: DEFAULT_FOLDER_TITLE,
-          color: '#818892',
-        });
-        await manager.insert(UserAlarmSetting, { userId: user.id });
-        await manager.insert(UserAgreement, {
-          userId: user.id,
-          termsAgreedAt: agreedDate,
-          isPush: true,
-          pushUpdatedAt: agreedDate,
-          isThirdParty: true,
-          thirdPartyUpdatedAt: agreedDate,
-          isMarketing: true,
-          marketingUpdatedAt: agreedDate,
-        });
-      });
+      await this.authRepository.createAccount(
+        { email, password, nickname: dto.nickname, phoneNum: dto.phoneNum ?? '', profileImage: profileImageKey },
+        agreedDate,
+      );
     } catch (error) {
       if (profileImageKey) {
-        await this.s3Service
-          .delete(profileImageKey)
-          .catch((cleanupError: unknown) => {
-            this.logger.error(
-              '회원가입 실패 후 프로필 이미지 정리 실패',
-              cleanupError,
-            );
-          });
+        // 이미지 정리 실패가 가입 오류를 덮어쓰지 않도록 한다.
+        await this.s3Service.delete(profileImageKey).catch(() => undefined);
       }
-      if (error instanceof QueryFailedError) {
-        const dbError = error.driverError as {
-          code?: string;
-          constraint?: string;
-        };
-        if (
-          dbError.code === '23505' &&
-          dbError.constraint === 'User_email_key'
-        ) {
-          throw new BadRequestError(
-            'EMAIL_DUPLICATE',
-            '이미 가입된 이메일입니다.',
-          );
-        }
+      if (error instanceof DuplicateAccountEmailError) {
+        throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
       }
-      this.failSignup('회원가입 DB 저장 실패', error);
+      throw error;
     }
 
-    await this.redisService.del(verifiedKey).catch((error: unknown) => {
-      this.logger.error('회원가입 후 이메일 인증 상태 정리 실패', error);
-    });
-  }
-
-  private failSignup(message: string, error: unknown): never {
-    this.logger.error(
-      message,
-      error instanceof Error
-        ? error.stack?.split('\n').slice(1).join('\n')
-        : undefined,
-    );
-    throw new InternalServerError(
-      'SIGNUP_FAILED',
-      '회원가입 처리 중 오류가 발생했습니다.',
-    );
+    // 저장이 끝난 뒤 삭제에 실패한 인증 키는 Redis 만료에 맡긴다.
+    await this.redisService.del(verifiedKey).catch(() => undefined);
   }
 
   /**
@@ -183,8 +105,12 @@ export class AuthService {
     await this.sendEmailCode(email, 'signup_email', '회원가입');
   }
 
+  /**
+   * 자체 가입 계정에만 비밀번호 재설정 인증코드를 발송한다.
+   * @throws InternalServerError SMTP 발송 실패
+   */
   async sendPasswordResetEmail(email: string): Promise<void> {
-    const account = await this.findPasswordResetAccount(email);
+    const account = await this.authRepository.findPasswordResetAccount(email);
     if (!account) return;
 
     await this.sendEmailCode(
@@ -254,13 +180,21 @@ export class AuthService {
     }
   }
 
+  /**
+   * 회원가입 인증코드를 검증하고 이메일 인증 상태를 저장한다.
+   * @throws BadRequestError 인증코드 불일치, 만료 또는 시도 횟수 초과
+   */
   async verifyEmail(email: string, code: string): Promise<void> {
     await this.verifyEmailCode(email, code, 'signup_email');
   }
 
+  /**
+   * 비밀번호 찾기 인증코드를 검증하고 일회용 재설정 토큰을 발급한다.
+   * @throws BadRequestError 인증코드가 유효하지 않거나 계정을 찾을 수 없음
+   */
   async verifyPasswordResetEmail(email: string, code: string): Promise<string> {
-    const account = await this.findPasswordResetAccount(email);
-    if (!account) throw this.expiredEmailCode();
+    const account = await this.authRepository.findPasswordResetAccount(email);
+    if (!account) throw new BadRequestError( 'CODE_EXPIRED', '코드가 만료되었습니다. 새 코드를 요청해 주세요.' );
 
     await this.verifyEmailCode(
       email,
@@ -268,6 +202,7 @@ export class AuthService {
       'password_reset_email',
       this.passwordResetCodeContext(account),
     );
+
     const token = randomUUID();
     await this.redisService.set(
       this.passwordResetTokenKey(token),
@@ -281,6 +216,10 @@ export class AuthService {
     return token;
   }
 
+  /**
+   * 회원가입과 비밀번호 재설정에서 공통으로 인증코드를 검증하고 소비한다.
+   * @throws BadRequestError 인증코드 만료, 불일치 또는 입력 횟수 초과
+   */
   private async verifyEmailCode(
     email: string,
     code: string,
@@ -289,7 +228,8 @@ export class AuthService {
   ): Promise<void> {
     const emailKey = this.getEmailKey(email);
     const keys = [`${purpose}_code:{${emailKey}}`];
-    if (purpose === 'signup_email') keys.push(this.getVerifiedEmailKey(emailKey));
+    if (purpose === 'signup_email')
+      keys.push(this.getVerifiedEmailKey(emailKey));
 
     const result = await this.redisService.eval(VERIFY_EMAIL_CODE, keys, [
       this.getCodeDigest(purpose, emailKey, code, context),
@@ -301,12 +241,9 @@ export class AuthService {
       case 'verified':
         return;
       case 'expired':
-        throw this.expiredEmailCode();
+        throw new BadRequestError('CODE_EXPIRED', '코드가 만료되었습니다. 새 코드를 요청해 주세요.');
       case 'invalid':
-        throw new BadRequestError(
-          'INVALID_CODE',
-          '입력한 코드가 일치하지 않습니다. 다시 시도해 주세요.',
-        );
+        throw new BadRequestError('INVALID_CODE', '입력한 코드가 일치하지 않습니다. 다시 시도해 주세요.');
       case 'attempts_exhausted':
         throw new BadRequestError(
           'INVALID_CODE',
@@ -317,21 +254,17 @@ export class AuthService {
     }
   }
 
-  private expiredEmailCode(): BadRequestError {
-    return new BadRequestError(
-      'CODE_EXPIRED',
-      '코드가 만료되었습니다. 새 코드를 요청해 주세요.',
-    );
-  }
-
+  // 코드 발송과 검증에서 사용할 이메일 식별자를 생성한다.
   private getEmailKey(email: string): string {
     return createHash('sha256').update(email.toLowerCase()).digest('hex');
   }
 
+  // 이메일 인증 완료 시 기록하고 회원가입 완료 시 소비하는 Redis 키다.
   private getVerifiedEmailKey(emailKey: string): string {
     return `signup_email_verified:{${emailKey}}`;
   }
 
+  // 코드 발송 시 저장할 값과 검증 시 비교할 값을 같은 방식으로 계산한다.
   private getCodeDigest(
     purpose: EmailCodePurpose,
     emailKey: string,
@@ -343,66 +276,44 @@ export class AuthService {
       .digest('hex');
   }
 
-  private async findPasswordResetAccount(
-    email: string,
-  ): Promise<PasswordResetAccount | null> {
-    return this.userRepository
-      .createQueryBuilder('user')
-      .select(['user.id', 'user.email', 'user.passwordVersion'])
-      .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
-      .andWhere('user.provider IS NULL')
-      .andWhere('user.password IS NOT NULL')
-      .getOne();
-  }
-
+  // 재설정 코드를 발송·검증할 때 같은 계정과 비밀번호 버전에 묶는다.
   private passwordResetCodeContext(account: PasswordResetAccount): string {
     return `:${account.id}:${account.passwordVersion}`;
   }
 
+  // 재설정 토큰 발급과 소비에서 공유하는 Redis 키를 생성한다.
   private passwordResetTokenKey(token: string): string {
     return `password_reset_token:${createHash('sha256').update(token).digest('hex')}`;
   }
 
-  async confirmPasswordReset(token: string, newPassword: string): Promise<void> {
-    this.assertPasswordByteLength(newPassword);
+  /**
+   * 일회용 재설정 토큰을 소비하고 계정의 비밀번호를 갱신한다.
+   * @throws BadRequestError 재설정 토큰, 계정 또는 새 비밀번호가 유효하지 않음
+   */
+  async confirmPasswordReset(
+    token: string,
+    newPassword: string,
+  ): Promise<void> {
     const value = await this.redisService.eval(
       CONSUME_REDIS_VALUE,
       [this.passwordResetTokenKey(token)],
       [],
     );
-    if (typeof value !== 'string') throw this.invalidPasswordResetToken();
+    if (typeof value !== 'string') throw new BadRequestError('INVALID_TOKEN', '유효하지 않거나 만료된 비밀번호 재설정 토큰입니다.')
 
     const account = JSON.parse(value) as PasswordResetAccount;
     if (await this.updatePassword(account, newPassword)) return;
 
-    const isLocal = await this.userRepository.existsBy({
-      id: account.id,
-      provider: IsNull(),
-      password: Not(IsNull()),
-    });
+    const isLocal = await this.authRepository.localAccountExists(account.id);
     if (!isLocal) {
       throw new BadRequestError('USER_NOT_FOUND', '사용자를 찾을 수 없습니다.');
     }
-    throw this.invalidPasswordResetToken();
+    throw new BadRequestError('INVALID_TOKEN', '유효하지 않거나 만료된 비밀번호 재설정 토큰입니다.')
   }
 
-  private invalidPasswordResetToken(): BadRequestError {
-    return new BadRequestError(
-      'INVALID_TOKEN',
-      '유효하지 않거나 만료된 비밀번호 재설정 토큰입니다.',
-    );
-  }
-
-
-  async checkEmail(enteredEmail: string): Promise<boolean> {
-    // 소프트 삭제된 행도 DB의 이메일 중복 제약에 포함된다.
-    return this.userRepository
-      .createQueryBuilder('user')
-      .withDeleted()
-      .where('LOWER(user.email) = :email', {
-        email: enteredEmail.toLowerCase(),
-      })
-      .getExists();
+  //삭제 여부와 관계없이 이미 사용 중인 이메일인지 조회한다.
+  checkEmail(email: string): Promise<boolean> {
+    return this.authRepository.emailExists(email);
   }
 
   /**
@@ -413,18 +324,7 @@ export class AuthService {
     email: string,
     password: string,
   ): Promise<{ user: SigninUserDto; passwordVersion: number }> {
-    const user = await this.userRepository
-      .createQueryBuilder('user')
-      .select([
-        'user.id',
-        'user.email',
-        'user.nickname',
-        'user.provider',
-        'user.passwordVersion',
-      ])
-      .addSelect('user.password')
-      .where('LOWER(user.email) = :email', { email: email.toLowerCase() })
-      .getOne();
+    const user = await this.authRepository.findSigninAccount(email);
 
     if (
       !user?.password ||
@@ -443,10 +343,12 @@ export class AuthService {
     };
   }
 
-  async verifyCurrentPassword(
-    userId: number,
-    password: string,
-  ): Promise<void> {
+  /**
+   * 현재 비밀번호를 검증하고 비밀번호 변경에 사용할 확인 상태를 저장한다.
+   * @throws BadRequestError 자체 가입 계정이 아님
+   * @throws UnauthorizedError 현재 비밀번호 불일치
+   */
+  async verifyCurrentPassword(userId: number, password: string): Promise<void> {
     const passwordVersion = await this.getVerifiedPasswordVersion(
       userId,
       password,
@@ -462,21 +364,13 @@ export class AuthService {
     userId: number,
     password: string,
   ): Promise<number> {
-    const user = await this.userRepository
-      .createQueryBuilder('user')
-      .select(['user.id', 'user.provider', 'user.passwordVersion'])
-      .addSelect('user.password')
-      .where('user.id = :userId', { userId })
-      .getOne();
+    const user = await this.authRepository.findPasswordAccount(userId);
 
     if (!user?.password || user.provider !== null) {
       throw new BadRequestError('NOT_LOCAL_USER', '자체 회원이 아닙니다.');
     }
 
-    if (
-      Buffer.byteLength(password) > 72 ||
-      !(await compare(password, user.password))
-    ) {
+    if (!(await compare(password, user.password))) {
       throw new UnauthorizedError(
         'INVALID_CREDENTIALS',
         '현재 비밀번호가 올바르지 않습니다.',
@@ -486,23 +380,23 @@ export class AuthService {
     return user.passwordVersion;
   }
 
+  /**
+   * 비밀번호 확인 상태를 소비하고 비밀번호 버전이 일치하는 계정만 갱신한다.
+   * @throws BadRequestError 자체 가입 계정이 아니거나 새 비밀번호가 유효하지 않음
+   * @throws UnauthorizedError 비밀번호 확인 상태가 유효하지 않음
+   */
   async changePassword(
     userId: number,
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
-    this.assertPasswordByteLength(newPassword);
     const version = await this.redisService.eval(
       CONSUME_REDIS_VALUE,
       [this.passwordVerificationKey(userId, currentPassword)],
       [],
     );
     if (typeof version !== 'string') {
-      const isLocal = await this.userRepository.existsBy({
-        id: userId,
-        provider: IsNull(),
-        password: Not(IsNull()),
-      });
+      const isLocal = await this.authRepository.localAccountExists(userId);
       if (!isLocal) {
         throw new BadRequestError('NOT_LOCAL_USER', '자체 회원이 아닙니다.');
       }
@@ -516,30 +410,13 @@ export class AuthService {
     if (!updated) throw this.invalidPasswordVerification();
   }
 
-  private assertPasswordByteLength(password: string): void {
-    if (Buffer.byteLength(password) > 72) {
-      throw new BadRequestError(
-        'INVALID_INPUT',
-        '비밀번호는 72바이트 이하여야 합니다.',
-      );
-    }
-  }
-
   private async updatePassword(
-    account: Pick<User, 'id' | 'passwordVersion'> & Partial<Pick<User, 'email'>>,
+    account: Pick<User, 'id' | 'passwordVersion'> &
+      Partial<Pick<User, 'email'>>,
     newPassword: string,
   ): Promise<boolean> {
     const password = await hash(newPassword, PASSWORD_HASH_ROUNDS);
-    const { affected } = await this.userRepository.update(
-      {
-        ...account,
-        provider: IsNull(),
-        deletedAt: IsNull(),
-        password: Not(IsNull()),
-      },
-      { password, passwordVersion: account.passwordVersion + 1 },
-    );
-    return affected === 1;
+    return this.authRepository.updatePassword(account, password);
   }
 
   private passwordVerificationKey(userId: number, password: string): string {
