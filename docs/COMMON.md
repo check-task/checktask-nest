@@ -341,6 +341,23 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | auth | `KAKAO_REDIRECT_URI` | | 카카오 개발자 콘솔에 등록한 전체 콜백 URL (`/api/v1/auth/kakao/callback`) |
 | auth | `KAKAO_FRONTEND_URL` | | 웹 로그인 성공 후 이동할 전체 프론트엔드 URL |
 | auth | `KAKAO_FRONTEND_LOCAL_URL` | | 로그인 시작 시 `state=local`로 요청한 경우 사용할 프론트엔드 URL |
+| auth | `APPLE_WEB_CLIENT_ID` | | Apple 웹 로그인용 Services ID |
+| auth | `APPLE_APP_CLIENT_ID` | | Apple 네이티브 앱 로그인용 iOS Bundle ID |
+| auth | `APPLE_CLIENT_SECRET` | | Apple 웹 로그인 코드 교환에 사용하는 Services ID용 서명 JWT |
+| auth | `APPLE_REDIRECT_URI` | | Apple에 등록한 웹 로그인 HTTPS 콜백 전체 URL (`/api/v1/auth/apple/callback`) |
+| auth | `APPLE_FRONTEND_URL` | | Apple 웹 로그인 후 이동할 운영 프론트엔드 origin |
+| auth | `APPLE_FRONTEND_LOCAL_URL` | | Apple 웹 로그인 시작 시 `state=local`을 사용할 경우의 프론트엔드 origin |
 | fcm | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | ✅ | 개인 키의 줄바꿈은 `\n`으로 적고 따옴표로 감쌉니다. |
 | mail | `EMAIL_USER`, `EMAIL_PASSWORD` | ✅ | Gmail 앱 비밀번호 |
 | swagger | `SWAGGER_USER`, `SWAGGER_PASSWORD` | 운영만 ✅ | 운영에서 `/docs` Basic Auth 계정 |
+
+### Apple 웹 로그인 시크릿 갱신
+
+Apple 웹 로그인에는 웹용 설정 5개 중 사용하는 프론트엔드 환경의 origin과 Services ID, 시크릿, 콜백 URL이 필요합니다. 네이티브 앱 로그인은 Apple 관련 환경변수 중 `APPLE_APP_CLIENT_ID`를 사용합니다.
+
+웹 콜백은 코드 교환마다 설정된 `APPLE_CLIENT_SECRET`을 전송합니다. JWT가 만료되면 API 프로세스는 계속 실행되지만 Apple이 코드 교환을 `invalid_client`로 거절해 웹 로그인이 실패합니다. [Apple 오류 문서](https://developer.apple.com/documentation/technotes/tn3107-resolving-sign-in-with-apple-response-errors?language=objc)
+
+1. 배포 담당자는 현재 JWT의 `exp`를 기준으로 만료일을 기록하고, 교체와 검증에 필요한 여유를 두고 만료 전에 알림을 설정합니다.
+2. 만료 전에 Apple 서명 키와 해당 환경의 Services ID로 새 client secret JWT를 발급하고, 배포 환경의 `APPLE_CLIENT_SECRET`을 교체합니다.
+3. 새 환경 변수 값이 적용되도록 해당 환경의 API 프로세스를 재시작합니다.
+4. 해당 환경에서 Apple 웹 로그인을 끝까지 진행해 콜백 후 프론트엔드로 이동하고 인증 세션이 발급되는지 확인합니다. 새 JWT의 만료일과 다음 교체 알림을 갱신합니다.
