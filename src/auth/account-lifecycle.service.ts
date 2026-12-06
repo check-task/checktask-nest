@@ -70,26 +70,22 @@ export class AccountLifecycleService {
   }
 
   async withdraw(id: number, passwordVersion: number): Promise<string> {
-    const provider = await this.source.transaction(async (manager) => {
-      const provider = await this.markWithdrawn(manager, id, passwordVersion);
-      if (provider === Provider.APPLE) {
-        const states = await this.readAppleRevocationStates(id);
-        if (
-          !states.some(
-            ({ credential }) => credential && credential !== APPLE_REVOKED,
-          )
-        ) {
-          throw new BadRequestError(
-            'APPLE_REAUTH_REQUIRED',
-            '탈퇴하려면 Apple로 다시 인증한 뒤 재시도해 주세요.',
-          );
-        }
-      }
-      return provider;
-    });
+    const provider = await this.source.transaction((manager) =>
+      this.markWithdrawn(manager, id, passwordVersion),
+    );
     if (provider === Provider.KAKAO)
       return '카카오 회원 탈퇴가 완료되었습니다.';
-    if (provider === Provider.APPLE) return '애플 회원 탈퇴가 완료되었습니다.';
+    if (provider === Provider.APPLE) {
+      try {
+        const states = await this.readAppleRevocationStates(id);
+        if (states.some(({ credential }) => credential)) {
+          return '애플 회원 탈퇴가 완료되었습니다.';
+        }
+      } catch {
+        this.logger.warn(`Apple 철회 상태 조회 실패 (userId=${id})`);
+      }
+      return '애플 회원 탈퇴가 완료되었습니다. Apple 계정 설정의 ‘Apple로 로그인’에서 채택 연결을 직접 해제할 수 있습니다.';
+    }
     return '회원 탈퇴가 완료되었습니다.';
   }
 
@@ -307,7 +303,8 @@ export class AccountLifecycleService {
     if (provider === Provider.APPLE) {
       const states = await this.readAppleRevocationStates(id);
       if (!states.some(({ credential }) => credential)) {
-        throw new Error('Apple 철회 자격 증명이 없습니다.');
+        this.logger.warn(`Apple 철회용 토큰 없음 (userId=${id})`);
+        return;
       }
       for (const { channel, secretKey, credential } of states) {
         if (credential && credential !== APPLE_REVOKED) {

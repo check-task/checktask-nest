@@ -106,7 +106,7 @@ describe('AccountLifecycleService restore', () => {
 });
 
 describe('AccountLifecycleService Apple withdrawal', () => {
-  it('requires Apple reauthentication for a missing token and defers task cleanup on withdrawal', async () => {
+  it('allows Apple withdrawal without a token and returns manual unlink instructions', async () => {
     const users = {
       findOne: vi.fn().mockResolvedValue({ provider: Provider.APPLE }),
       update: vi.fn().mockResolvedValue({ affected: 1 }),
@@ -127,9 +127,9 @@ describe('AccountLifecycleService Apple withdrawal', () => {
       {} as S3Service,
     );
 
-    await expect(service.withdraw(12, 0)).rejects.toMatchObject({
-      errorCode: 'APPLE_REAUTH_REQUIRED',
-    });
+    await expect(service.withdraw(12, 0)).resolves.toContain(
+      '채택 연결을 직접 해제할 수 있습니다',
+    );
     expect(removeUserFromTasks).not.toHaveBeenCalled();
 
     redis.get.mockResolvedValueOnce(
@@ -138,8 +138,8 @@ describe('AccountLifecycleService Apple withdrawal', () => {
         refreshToken: 'apple-refresh-token',
       }),
     );
-    await expect(service.withdraw(12, 0)).resolves.toContain(
-      '탈퇴가 완료되었습니다',
+    await expect(service.withdraw(12, 0)).resolves.toBe(
+      '애플 회원 탈퇴가 완료되었습니다.',
     );
     expect(removeUserFromTasks).not.toHaveBeenCalled();
   });
@@ -182,7 +182,39 @@ describe('AccountLifecycleService final cleanup', () => {
     vi.restoreAllMocks();
   });
 
-  it('holds Apple deletion for a missing token and remembers successful revocation across retries', async () => {
+  it('deletes an Apple account without a revocation token', async () => {
+    const id = 12;
+    const manager = {
+      findOne: vi.fn().mockResolvedValue({ id, provider: Provider.APPLE }),
+      find: vi.fn().mockResolvedValue([]),
+      delete: vi.fn(),
+    };
+    const source = {
+      getRepository: () => ({ find: async () => [{ id }] }),
+      transaction: async (run: (manager: EntityManager) => unknown) =>
+        run(manager as unknown as EntityManager),
+    };
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const service = new AccountLifecycleService(
+      source as unknown as DataSource,
+      {
+        get: vi.fn().mockResolvedValue(null),
+        del: vi.fn(),
+      } as unknown as RedisService,
+      {} as AuthTokenService,
+      new ConfigService(),
+      { removeUserFromTasks: vi.fn() } as unknown as TaskService,
+      { deleteProfileImage: vi.fn() } as unknown as S3Service,
+    );
+
+    await service.purgeExpiredAccounts();
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(manager.delete).toHaveBeenCalledWith(User, id);
+  });
+
+  it('retries a failed Apple revocation and remembers success if DB deletion needs a retry', async () => {
     const id = 12;
     const key = 'apple_refresh_token:app:12';
     const store = new Map<string, string>();
@@ -209,7 +241,8 @@ describe('AccountLifecycleService final cleanup', () => {
     };
     const fetch = vi
       .fn()
-      .mockResolvedValue(new Response(null, { status: 200 }));
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', fetch);
     const service = new AccountLifecycleService(
       source as unknown as DataSource,
@@ -220,15 +253,17 @@ describe('AccountLifecycleService final cleanup', () => {
       { deleteProfileImage: vi.fn() } as unknown as S3Service,
     );
 
+    await service.rememberAppleToken(id, 'app', 'test-client', 'test-refresh');
     await service.purgeExpiredAccounts();
     expect(manager.delete).not.toHaveBeenCalledWith(User, id);
-    await service.rememberAppleToken(id, 'app', 'test-client', 'test-refresh');
+    expect(store.get(key)).toContain('test-refresh');
+
     await service.purgeExpiredAccounts();
     expect(store.get(key)).toBe('revoked');
 
     manager.delete.mockImplementation(() => undefined);
     await service.purgeExpiredAccounts();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(manager.delete).toHaveBeenCalledWith(User, id);
     expect(store.has(key)).toBe(false);
   });
