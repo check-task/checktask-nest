@@ -85,7 +85,6 @@ export class AccountLifecycleService {
           );
         }
       }
-      await this.tasks.removeUserFromTasks(manager, id);
       return provider;
     });
     if (provider === Provider.KAKAO)
@@ -250,10 +249,10 @@ export class AccountLifecycleService {
             lock: { mode: 'pessimistic_write' },
           });
           if (!user) return;
+          await this.tasks.removeUserFromTasks(manager, id);
           await manager.delete(Comment, { userId: id });
           await manager.delete(UserAlarm, { userId: id });
           await manager.delete(TaskPriority, { userId: id });
-          await manager.delete(Member, { userId: id });
           const folders = await manager.find(Folder, {
             select: { id: true },
             where: { userId: id },

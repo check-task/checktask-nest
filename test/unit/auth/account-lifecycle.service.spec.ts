@@ -106,7 +106,7 @@ describe('AccountLifecycleService restore', () => {
 });
 
 describe('AccountLifecycleService Apple withdrawal', () => {
-  it('requires Apple reauthentication before removing the user from tasks when the token is missing', async () => {
+  it('requires Apple reauthentication for a missing token and defers task cleanup on withdrawal', async () => {
     const users = {
       findOne: vi.fn().mockResolvedValue({ provider: Provider.APPLE }),
       update: vi.fn().mockResolvedValue({ affected: 1 }),
@@ -141,7 +141,7 @@ describe('AccountLifecycleService Apple withdrawal', () => {
     await expect(service.withdraw(12, 0)).resolves.toContain(
       '탈퇴가 완료되었습니다',
     );
-    expect(removeUserFromTasks).toHaveBeenCalledExactlyOnceWith(manager, 12);
+    expect(removeUserFromTasks).not.toHaveBeenCalled();
   });
 });
 
@@ -216,7 +216,7 @@ describe('AccountLifecycleService final cleanup', () => {
       redis as unknown as RedisService,
       {} as AuthTokenService,
       new ConfigService({ APPLE_APP_CLIENT_SECRET: 'test-secret' }),
-      {} as TaskService,
+      { removeUserFromTasks: vi.fn() } as unknown as TaskService,
       { deleteProfileImage: vi.fn() } as unknown as S3Service,
     );
 
@@ -252,6 +252,7 @@ describe('AccountLifecycleService final cleanup', () => {
         run(manager as unknown as EntityManager),
     };
     const deleteProfileImage = vi.fn();
+    const removeUserFromTasks = vi.fn();
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -262,7 +263,7 @@ describe('AccountLifecycleService final cleanup', () => {
       {} as RedisService,
       {} as AuthTokenService,
       new ConfigService({ KAKAO_ADMIN_KEY: 'test-key' }),
-      {} as TaskService,
+      { removeUserFromTasks } as unknown as TaskService,
       { deleteProfileImage } as unknown as S3Service,
     );
 
@@ -283,6 +284,8 @@ describe('AccountLifecycleService final cleanup', () => {
     expect(manager.delete).not.toHaveBeenCalledWith(User, user.id);
     await service.purgeExpiredAccounts();
     expect(fetch).toHaveBeenCalledTimes(2);
+    expect(removeUserFromTasks).toHaveBeenCalledTimes(2);
+    expect(removeUserFromTasks).toHaveBeenCalledWith(manager, user.id);
     expect(deleteProfileImage).toHaveBeenCalledWith(user.profileImage);
     expect(manager.delete).toHaveBeenCalledWith(User, user.id);
   });
