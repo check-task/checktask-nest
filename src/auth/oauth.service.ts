@@ -66,8 +66,13 @@ export class OAuthService {
     if (typeof state !== 'string' || !STATE_PATTERN.test(state) || state !== cookie) {
       throw this.invalidState();
     }
+    if (error === 'user_cancelled_authorize') {
+      const login = new URL('/login', this.appleFrontendUrl(state.startsWith('local.')));
+      login.searchParams.set('error', 'APPLE_AUTH_CANCELLED');
+      return { user: null, url: login.toString() };
+    }
     if (error !== undefined) {
-      throw new BadRequestError('APPLE_AUTH_CANCELLED', 'Apple 로그인이 취소되었습니다.');
+      throw this.appleAuthFailed();
     }
     if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
       throw new BadRequestError('INVALID_APPLE_CALLBACK', 'Apple 인증 코드가 올바르지 않습니다.');
@@ -265,7 +270,14 @@ export class OAuthService {
     if (typeof state !== 'string' || !STATE_PATTERN.test(state)) {
       throw this.invalidState();
     }
-    if (error !== undefined && state === cookie) throw this.authFailed();
+    if (error !== undefined) {
+      if (state !== cookie) throw this.invalidState();
+      if (error !== 'access_denied') throw this.authFailed();
+      const frontend = this.frontendUrl(state.startsWith('local.') ? 'local' : 'prod');
+      const login = new URL('/login', frontend);
+      login.searchParams.set('error', 'KAKAO_AUTH_CANCELLED');
+      return { user: null, url: login.toString() };
+    }
     if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
       throw new BadRequestError(
         'INVALID_KAKAO_CALLBACK',
@@ -323,7 +335,7 @@ export class OAuthService {
       const login = new URL('/login', url);
       login.searchParams.set('status', 'withdrawn');
       login.searchParams.set('token', restoreToken);
-      return { url: login.toString(), user: null };
+      return { url: login.toString(), user: null, clearSession: true };
     }
     const isNewUser = await this.needsAgreement(user.id);
     url.searchParams.set('isNewUser', String(isNewUser));

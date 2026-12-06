@@ -98,7 +98,7 @@ export const ConfirmPasswordResetBody = validatedBody(
       ? new BadRequestError('INVALID_TOKEN', '유효하지 않은 재설정 토큰입니다.')
       : new BadRequestError(
           'INVALID_INPUT',
-          '새 비밀번호는 8~20자여야 합니다.',
+          '새 비밀번호를 입력해 주세요.',
         ),
 );
 

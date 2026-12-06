@@ -25,9 +25,9 @@ export class SignupDto {
   @MaxLength(50)
   email: string;
 
-  @ApiProperty({ minLength: 8, maxLength: 20, format: 'password' })
+  @ApiProperty({ format: 'password', minLength: 1 })
   @IsString()
-  @Length(8, 20)
+  @IsNotEmpty()
   password: string;
 
   @ApiProperty({ minLength: 1, maxLength: 30 })
@@ -119,9 +119,9 @@ export class ConfirmPasswordResetDto {
   @IsUUID('4')
   resetToken: string;
 
-  @ApiProperty({ format: 'password', minLength: 8, maxLength: 20 })
+  @ApiProperty({ format: 'password', minLength: 1 })
   @IsString()
-  @Length(8, 20)
+  @IsNotEmpty()
   newPassword: string;
 }
 

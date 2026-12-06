@@ -49,7 +49,7 @@ export class AuthService {
   /**
    * 이메일 인증을 완료한 사용자의 계정과 기본 설정을 생성한다.
    * @throws BadRequestError 이메일 인증 미완료, 중복 이메일 또는 잘못된 입력
-   * @throws Error 비밀번호 해싱, 이미지 업로드 또는 계정 저장 실패
+   * @throws InternalServerError 비밀번호 해싱, 이미지 업로드 또는 계정 저장 실패
    */
   async signup(
     dto: SignupDto,
@@ -63,13 +63,13 @@ export class AuthService {
     if (await this.checkEmail(email)) {
       throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
     }
-    const password = await hash(dto.password, PASSWORD_HASH_ROUNDS);
-    const profileImageKey = profileImage
-      ? await this.s3Service.uploadProfileImage(profileImage.buffer, profileImage.mimetype)
-      : null;
-    const agreedDate = toKstString(new Date()).slice(0, 10);
-
+    let profileImageKey: string | null = null;
     try {
+      const password = await hash(dto.password, PASSWORD_HASH_ROUNDS);
+      if (profileImage) {
+        profileImageKey = await this.s3Service.uploadProfileImage(profileImage.buffer, profileImage.mimetype);
+      }
+      const agreedDate = toKstString(new Date()).slice(0, 10);
       await this.authRepository.createAccount(
         { email, password, nickname: dto.nickname, phoneNum: dto.phoneNum ?? '', profileImage: profileImageKey },
         agreedDate,
@@ -82,7 +82,7 @@ export class AuthService {
       if (error instanceof DuplicateAccountEmailError) {
         throw new BadRequestError('EMAIL_DUPLICATE', '이미 가입된 이메일입니다.');
       }
-      throw error;
+      throw new InternalServerError('SIGNUP_FAILED', '회원가입 처리에 실패했습니다.');
     }
 
     // 저장이 끝난 뒤 삭제에 실패한 인증 키는 Redis 만료에 맡긴다.

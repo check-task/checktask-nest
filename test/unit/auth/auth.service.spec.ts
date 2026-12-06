@@ -99,12 +99,11 @@ describe('AuthService.signup', () => {
   });
 
   it('DB 저장이 실패하면 업로드한 이미지를 정리하고 인증 상태를 유지한다', async () => {
-    const error = new Error('DB unavailable');
-    transaction.mockRejectedValueOnce(error);
+    transaction.mockRejectedValueOnce(new Error('DB unavailable'));
 
     await expect(
       service.signup(dto, { buffer: Buffer.alloc(1), mimetype: 'image/png' }),
-    ).rejects.toBe(error);
+    ).rejects.toMatchObject({ statusCode: 500, errorCode: 'SIGNUP_FAILED' });
     expect(s3.delete).toHaveBeenCalledWith('profile/example');
     expect(redis.del).not.toHaveBeenCalled();
   });
