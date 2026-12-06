@@ -23,6 +23,16 @@ import { User } from '../users/entities/user.entity';
 const DAY_MS = 86_400_000;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const RESTORE_TTL = 300;
+const APPLE_REVOKED = 'revoked';
+const APPLE_CHANNELS = [
+  { channel: 'web', secretKey: 'APPLE_CLIENT_SECRET' },
+  { channel: 'app', secretKey: 'APPLE_APP_CLIENT_SECRET' },
+] as const;
+
+interface AppleRevocationCredential {
+  clientId: string;
+  refreshToken: string;
+}
 
 function startOfKoreanDay(timestamp: number): number {
   return (
@@ -62,6 +72,19 @@ export class AccountLifecycleService {
   async withdraw(id: number, passwordVersion: number): Promise<string> {
     const provider = await this.source.transaction(async (manager) => {
       const provider = await this.markWithdrawn(manager, id, passwordVersion);
+      if (provider === Provider.APPLE) {
+        const states = await this.readAppleRevocationStates(id);
+        if (
+          !states.some(
+            ({ credential }) => credential && credential !== APPLE_REVOKED,
+          )
+        ) {
+          throw new BadRequestError(
+            'APPLE_REAUTH_REQUIRED',
+            '탈퇴하려면 Apple로 다시 인증한 뒤 재시도해 주세요.',
+          );
+        }
+      }
       await this.tasks.removeUserFromTasks(manager, id);
       return provider;
     });
@@ -211,7 +234,7 @@ export class AccountLifecycleService {
     });
     for (const { id } of users) {
       try {
-        await this.source.transaction(async (manager) => {
+        const provider = await this.source.transaction(async (manager) => {
           const user = await manager.findOne(User, {
             where: { id, deletedAt: expired },
             withDeleted: true,
@@ -238,7 +261,15 @@ export class AccountLifecycleService {
           await this.s3.deleteProfileImage(user.profileImage);
           await this.disconnectProvider(user);
           await manager.delete(User, id);
+          return user.provider;
         });
+        if (provider === Provider.APPLE) {
+          await Promise.all(
+            APPLE_CHANNELS.map(({ channel }) =>
+              this.redis.del(this.appleKey(id, channel)),
+            ),
+          );
+        }
       } catch (error) {
         this.logger.error(`탈퇴 계정 정리 실패 (userId=${id})`, error);
       }
@@ -266,23 +297,39 @@ export class AccountLifecycleService {
       throw new Error(`카카오 연결 해제 실패 (HTTP ${response.status})`);
     }
     if (provider === Provider.APPLE) {
-      await this.revokeAppleToken(id, 'web', 'APPLE_CLIENT_SECRET');
-      await this.revokeAppleToken(id, 'app', 'APPLE_APP_CLIENT_SECRET');
+      const states = await this.readAppleRevocationStates(id);
+      if (!states.some(({ credential }) => credential)) {
+        throw new Error('Apple 철회 자격 증명이 없습니다.');
+      }
+      for (const { channel, secretKey, credential } of states) {
+        if (credential && credential !== APPLE_REVOKED) {
+          await this.revokeAppleToken(id, channel, secretKey, credential);
+        }
+      }
     }
+  }
+
+  private readAppleRevocationStates(id: number) {
+    return Promise.all(
+      APPLE_CHANNELS.map(async ({ channel, secretKey }) => {
+        const raw = await this.redis.get(this.appleKey(id, channel));
+        const credential =
+          raw === APPLE_REVOKED
+            ? APPLE_REVOKED
+            : raw
+              ? (JSON.parse(raw) as AppleRevocationCredential)
+              : null;
+        return { channel, secretKey, credential } as const;
+      }),
+    );
   }
 
   private async revokeAppleToken(
     id: number,
     channel: AuthChannel,
     secretKey: string,
+    { clientId, refreshToken }: AppleRevocationCredential,
   ) {
-    const key = this.appleKey(id, channel);
-    const raw = await this.redis.get(key);
-    if (!raw) return;
-    const { clientId, refreshToken } = JSON.parse(raw) as {
-      clientId: string;
-      refreshToken: string;
-    };
     const response = await this.postProvider(
       'https://appleid.apple.com/auth/revoke',
       {
@@ -297,7 +344,8 @@ export class AccountLifecycleService {
         `애플 연결 해제 실패 (channel=${channel}, HTTP ${response.status})`,
       );
     }
-    await this.redis.del(key);
+    // DB 삭제가 실패해도 다음 배치에서 철회 완료를 확인할 수 있다.
+    await this.redis.set(this.appleKey(id, channel), APPLE_REVOKED);
   }
 
   private async postProvider(

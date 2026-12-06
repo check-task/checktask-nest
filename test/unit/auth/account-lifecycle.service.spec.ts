@@ -105,10 +105,101 @@ describe('AccountLifecycleService restore', () => {
   });
 });
 
+describe('AccountLifecycleService Apple withdrawal', () => {
+  it('requires Apple reauthentication before removing the user from tasks when the token is missing', async () => {
+    const users = {
+      findOne: vi.fn().mockResolvedValue({ provider: Provider.APPLE }),
+      update: vi.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const manager = { getRepository: () => users };
+    const source = {
+      transaction: async (run: (manager: EntityManager) => unknown) =>
+        run(manager as unknown as EntityManager),
+    };
+    const redis = { get: vi.fn().mockResolvedValue(null) };
+    const removeUserFromTasks = vi.fn();
+    const service = new AccountLifecycleService(
+      source as unknown as DataSource,
+      redis as unknown as RedisService,
+      {} as AuthTokenService,
+      new ConfigService(),
+      { removeUserFromTasks } as unknown as TaskService,
+      {} as S3Service,
+    );
+
+    await expect(service.withdraw(12, 0)).rejects.toMatchObject({
+      errorCode: 'APPLE_REAUTH_REQUIRED',
+    });
+    expect(removeUserFromTasks).not.toHaveBeenCalled();
+
+    redis.get.mockResolvedValueOnce(
+      JSON.stringify({
+        clientId: 'apple-client',
+        refreshToken: 'apple-refresh-token',
+      }),
+    );
+    await expect(service.withdraw(12, 0)).resolves.toContain(
+      '탈퇴가 완료되었습니다',
+    );
+    expect(removeUserFromTasks).toHaveBeenCalledExactlyOnceWith(manager, 12);
+  });
+});
+
 describe('AccountLifecycleService final cleanup', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('holds Apple deletion for a missing token and remembers successful revocation across retries', async () => {
+    const id = 12;
+    const key = 'apple_refresh_token:app:12';
+    const store = new Map<string, string>();
+    const redis = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      set: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+      del: vi.fn(async (key: string) => {
+        store.delete(key);
+      }),
+    };
+    const manager = {
+      findOne: vi.fn().mockResolvedValue({ id, provider: Provider.APPLE }),
+      find: vi.fn().mockResolvedValue([]),
+      delete: vi.fn((entity: unknown) => {
+        if (entity === User) throw new Error('temporary DB failure');
+      }),
+    };
+    const source = {
+      getRepository: () => ({ find: async () => [{ id }] }),
+      transaction: async (run: (manager: EntityManager) => unknown) =>
+        run(manager as unknown as EntityManager),
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const service = new AccountLifecycleService(
+      source as unknown as DataSource,
+      redis as unknown as RedisService,
+      {} as AuthTokenService,
+      new ConfigService({ APPLE_APP_CLIENT_SECRET: 'test-secret' }),
+      {} as TaskService,
+      { deleteProfileImage: vi.fn() } as unknown as S3Service,
+    );
+
+    await service.purgeExpiredAccounts();
+    expect(manager.delete).not.toHaveBeenCalledWith(User, id);
+    await service.rememberAppleToken(id, 'app', 'test-client', 'test-refresh');
+    await service.purgeExpiredAccounts();
+    expect(store.get(key)).toBe('revoked');
+
+    manager.delete.mockImplementation(() => undefined);
+    await service.purgeExpiredAccounts();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(manager.delete).toHaveBeenCalledWith(User, id);
+    expect(store.has(key)).toBe(false);
   });
 
   it('keeps a failed unlink eligible for the next batch and then deletes the account', async () => {
