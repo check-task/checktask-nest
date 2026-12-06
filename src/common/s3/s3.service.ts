@@ -81,6 +81,29 @@ export class S3Service implements OnModuleDestroy {
     );
   }
 
+  async deleteProfileImage(profileImage: string | null) {
+    if (!profileImage) return;
+    let key = profileImage;
+    if (/^https?:\/\//i.test(profileImage)) {
+      const url = new URL(profileImage);
+      const match = /^(?:(.+)\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/.exec(
+        url.hostname,
+      );
+      if (!match) return;
+      const path = url.pathname.slice(1);
+      if (match[1] === this.bucket) {
+        key = decodeURIComponent(path);
+      } else if (!match[1] && path.startsWith(`${this.bucket}/`)) {
+        key = decodeURIComponent(path.slice(this.bucket.length + 1));
+      } else {
+        return;
+      }
+    }
+    if (key.startsWith('profile/') && key.length > 'profile/'.length) {
+      await this.delete(key);
+    }
+  }
+
   // HTTP 연결(keep-alive 소켓)을 닫는다
   onModuleDestroy() {
     this.client.destroy();

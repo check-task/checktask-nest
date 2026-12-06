@@ -1097,22 +1097,9 @@ export class TaskService {
     userId: number,
   ): Promise<LeaveTaskResponseDto> {
     const { member } = await this.getAccessibleTask(taskId, userId);
-
-    if (member.role === MEMBER_ROLE.OWNER) {
-      // 참여자·세부 과제·담당·알림·자료는 FK CASCADE로 함께 삭제된다
-      await this.taskRepository.delete(taskId);
-      return { deleted: 'task', taskId };
-    }
-
-    await this.dataSource.transaction((manager) =>
-      this.removeMember(manager, member),
+    return this.dataSource.transaction((manager) =>
+      this.removeTaskParticipation(manager, member),
     );
-    return {
-      deleted: 'member',
-      taskId,
-      memberId: member.id,
-      userId: member.userId,
-    };
   }
 
   /**
@@ -1401,6 +1388,37 @@ export class TaskService {
   }
 
   /** 참여자를 과제에서 뺀다 (담당 해제 → 알림 삭제 → Member 삭제) */
+  async removeUserFromTasks(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<void> {
+    const memberships = await manager.find(Member, {
+      where: { userId },
+      order: { taskId: 'ASC' },
+    });
+    for (const member of memberships) {
+      await this.removeTaskParticipation(manager, member);
+    }
+  }
+
+  private async removeTaskParticipation(
+    manager: EntityManager,
+    member: Member,
+  ): Promise<LeaveTaskResponseDto> {
+    if (member.role === MEMBER_ROLE.OWNER) {
+      // 참여자·세부 과제·담당·알림·자료는 FK CASCADE로 함께 삭제된다.
+      await manager.delete(Task, member.taskId);
+      return { deleted: 'task', taskId: member.taskId };
+    }
+    await this.removeMember(manager, member);
+    return {
+      deleted: 'member',
+      taskId: member.taskId,
+      memberId: member.id,
+      userId: member.userId,
+    };
+  }
+
   private async removeMember(
     manager: EntityManager,
     member: Member,

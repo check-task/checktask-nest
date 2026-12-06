@@ -8,13 +8,16 @@ import { AuthController } from './auth.controller';
 import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
 import { OAuthService } from './oauth.service';
+import { AccountLifecycleService } from './account-lifecycle.service';
+import { TaskModule } from '../tasks/task.module';
 
 @Module({
-  imports: [JwtAuthModule, RedisModule, TypeOrmModule.forFeature([User])],
+  imports: [JwtAuthModule, RedisModule, TypeOrmModule.forFeature([User]), TaskModule],
   controllers: [AuthController],
   providers: [
     AuthService,
     OAuthService,
+    AccountLifecycleService,
     AuthRepository,
     AuthTokenService,
     { provide: AUTH_SESSION_ACCOUNT_LOOKUP, useExisting: AuthRepository },

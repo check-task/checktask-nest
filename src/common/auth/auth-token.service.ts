@@ -76,7 +76,7 @@ export class AuthTokenService {
     const sessionId = randomUUID();
     const jti = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
-      this.signAccess(userId, channel),
+      this.signAccess(userId, channel, passwordVersion),
       this.jwt.signAsync(
         { userId, channel, sessionId, jti, passwordVersion },
         { secret: this.refreshSecret, expiresIn: this.refreshExpiry },
@@ -139,7 +139,7 @@ export class AuthTokenService {
 
     const nextJti = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
-      this.signAccess(userId, channel),
+      this.signAccess(userId, channel, passwordVersion),
       this.jwt.signAsync(
         { userId, channel, sessionId, jti: nextJti, exp, passwordVersion },
         { secret: this.refreshSecret },
@@ -163,10 +163,11 @@ export class AuthTokenService {
     };
   }
 
-  private signAccess(id: number, channel: AuthChannel) {
+  private signAccess(id: number, channel: AuthChannel, passwordVersion: number) {
     const payload: AccessTokenPayload = {
       id,
       channel,
+      passwordVersion,
       provider: null,
       providerId: null,
     };

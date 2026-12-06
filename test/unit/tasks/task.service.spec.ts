@@ -1,4 +1,4 @@
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, Repository, type EntityManager } from 'typeorm';
 import { SubTaskStatus, TaskStatus, TaskType } from '../../../src/common/enums';
 import { CustomError } from '../../../src/common/response/error/custom.error';
 import { FolderService } from '../../../src/folders/folder.service';
@@ -743,7 +743,7 @@ describe('TaskService', () => {
 
       const result = await service.deleteTask(10, USER_ID);
 
-      expect(repositories.task.delete).toHaveBeenCalledWith(10);
+      expect(manager.delete).toHaveBeenCalledWith(Task, 10);
       expect(result).toEqual({ deleted: 'task', taskId: 10 });
     });
 
@@ -763,6 +763,32 @@ describe('TaskService', () => {
       expect(manager.delete).toHaveBeenCalledWith(Member, 101);
       expect(result).toMatchObject({ deleted: 'member', memberId: 101 });
     });
+  });
+
+  it('탈퇴 시 소유 과제를 삭제하고 팀원인 과제에서는 본인만 나간다', async () => {
+    manager.find.mockResolvedValueOnce([
+      { id: 101, userId: USER_ID, taskId: 10, role: false },
+      { id: 102, userId: USER_ID, taskId: 11, role: true },
+      { id: 103, userId: USER_ID, taskId: 12, role: false },
+    ]);
+
+    await service.removeUserFromTasks(manager as unknown as EntityManager, USER_ID);
+
+    expect(manager.find).toHaveBeenCalledWith(Member, {
+      where: { userId: USER_ID },
+      order: { taskId: 'ASC' },
+    });
+    expect(manager.delete.mock.calls).toEqual([
+      [Task, 10],
+      [SubTaskAssignee, { memberId: 102 }],
+      [Member, 102],
+      [Task, 12],
+    ]);
+    expect(alarmService.deleteAlarmsByUserAndTask).toHaveBeenCalledWith(
+      USER_ID,
+      11,
+      manager,
+    );
   });
 
   describe('generateInviteCode', () => {

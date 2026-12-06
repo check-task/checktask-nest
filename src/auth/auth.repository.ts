@@ -120,11 +120,13 @@ export class AuthRepository {
   findSigninAccount(email: string) {
     return this.users
       .createQueryBuilder('user')
+      .withDeleted()
       .select([
         'user.id',
         'user.email',
         'user.nickname',
         'user.provider',
+        'user.deletedAt',
         'user.passwordVersion',
       ])
       .addSelect('user.password')

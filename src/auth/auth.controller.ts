@@ -1,16 +1,18 @@
-import { Body, Controller, Get, Header, HttpCode, Patch, Post, Query, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Patch, Post, Query, Req, Res, UnsupportedMediaTypeException, UploadedFile, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiHeader, ApiInternalServerErrorResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { ACCESS_TOKEN_COOKIE_OPTIONS, clearAuthCookies, extractAccessTokenCookie, readCookie, REFRESH_TOKEN_COOKIE, setAuthCookies } from '../common/auth/auth-cookie';
 import { CurrentUser, type UserPayload } from '../common/auth/decorators/current-user.decorator';
 import { Public } from '../common/auth/decorators/public.decorator';
 import { assertCookieOrigin, CookieOriginGuard } from '../common/auth/guards/cookie-origin.guard';
-import { extractBearerToken } from '../common/auth/strategies/jwt.strategy';
+import { WithdrawalRoute } from '../common/auth/guards/jwt-auth.guard';
+import { extractBearerToken, type AuthChannel } from '../common/auth/strategies/jwt.strategy';
 import { SUCCESS_CODE } from '../common/response/success/success-code';
 import { AuthTokenService } from '../common/auth/auth-token.service';
 import { ChangePasswordBody, ConfirmPasswordResetBody, PasswordResetEmailBody, SigninBody, SignupBody, SignupMultipart, signupProfileImagePipe, VerifyCurrentPasswordBody, VerifyPasswordResetEmailBody } from './auth.decorator';
-import { AppleAppSigninDto, AppleCallbackDto, AppRefreshResDto, AppSigninResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, OAuthAppSigninResDto, OAuthCallbackDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SigninResDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
+import { AppleAppSigninDto, AppleCallbackDto, AppRefreshResDto, ChangePasswordDto, ConfirmPasswordResetDto, KakaoAppSigninDto, OAuthCallbackDto, SocialAgreementDto, SendSignupEmailDto, SigninReqDto, SignupDto, VerifyEmailDto, VerifyCurrentPasswordDto } from './auth.dto';
 import { AuthService } from './auth.service';
+import { AccountLifecycleService } from './account-lifecycle.service';
 import { KAKAO_FLOW_TTL, OAuthService } from './oauth.service';
 
 const STATE_COOKIE = '__Host-kakao_oauth_state';
@@ -29,6 +31,7 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly oauthService: OAuthService,
     private readonly authTokens: AuthTokenService,
+    private readonly lifecycle: AccountLifecycleService,
   ) {}
 
   @Public()
@@ -85,15 +88,20 @@ export class AuthController {
   @Public()
   @Post('signin')
   @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: '자체 로그인' })
   @ApiBody({ type: SigninReqDto })
   @UseGuards(CookieOriginGuard)
   async loginByEmail(
     @SigninBody dto: Readonly<SigninReqDto>,
     @Res({ passthrough: true }) response: Response,
-  ): Promise<{ message: string; data: SigninResDto }> {
-    const { user, passwordVersion } =
+  ) {
+    const { user, passwordVersion, deletedAt } =
       await this.authService.verifyEmailCredentials(dto.email, dto.password);
+    if (deletedAt) {
+      clearAuthCookies(response);
+      return this.withdrawnSignin({ id: user.id, passwordVersion, deletedAt }, 'web');
+    }
     setAuthCookies(
       response,
       await this.authTokens.issueWeb(user.id, passwordVersion),
@@ -109,14 +117,68 @@ export class AuthController {
   @ApiBody({ type: SigninReqDto })
   async loginByEmailForApp(
     @SigninBody dto: Readonly<SigninReqDto>,
-  ): Promise<{ message: string; data: AppSigninResDto }> {
-    const { user, passwordVersion } =
+  ) {
+    const { user, passwordVersion, deletedAt } =
       await this.authService.verifyEmailCredentials(dto.email, dto.password);
+    if (deletedAt) return this.withdrawnSignin({ id: user.id, passwordVersion, deletedAt }, 'app');
     const { accessToken, refreshToken, accessTokenExpireIn } =
       await this.authTokens.issueApp(user.id, passwordVersion);
     return {
       message: '앱 로그인이 완료되었습니다.',
       data: { accessToken, refreshToken, accessTokenExpireIn, user },
+    };
+  }
+
+  @Delete('withdraw')
+  @WithdrawalRoute(true)
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: '통합 회원탈퇴' })
+  async withdraw(
+    @CurrentUser() user: UserPayload,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const message = await this.lifecycle.withdraw(user.id, user.passwordVersion ?? 0);
+    clearAuthCookies(response);
+    return { message, data: null };
+  }
+
+  @Public()
+  @Post('restore')
+  @HttpCode(SUCCESS_CODE.OK.status)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: '1회용 복구 토큰으로 계정 복구 및 로그인' })
+  @ApiConsumes('application/json')
+  @ApiBody({ schema: { type: 'object', required: ['token'], properties: { token: { type: 'string' } } } })
+  async restore(
+    @Body('token') token: unknown,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    if (token !== undefined && !request.is('application/json')) {
+      throw new UnsupportedMediaTypeException();
+    }
+    const { channel, tokens } = await this.lifecycle.restore(token);
+    const { accessToken, refreshToken, accessTokenExpireIn } = tokens;
+    if (channel === 'web') setAuthCookies(response, tokens);
+    return {
+      message: '계정이 복구되었으며 로그인되었습니다.',
+      data: {
+        accessToken,
+        accessTokenExpireIn,
+        ...(channel === 'app' ? { refreshToken } : {}),
+      },
+    };
+  }
+
+  private async withdrawnSignin(
+    user: Parameters<AccountLifecycleService['issueRestoreToken']>[0],
+    channel: AuthChannel,
+  ) {
+    const restoreToken = await this.lifecycle.issueRestoreToken(user, channel);
+    return {
+      message: '탈퇴 처리된 계정입니다. 복구 토큰을 사용해 복구할 수 있습니다.',
+      data: { withdrawnUser: true, restoreToken },
     };
   }
 
@@ -307,16 +369,22 @@ export class AuthController {
       readCookie(request, STATE_COOKIE),
       error,
     );
+    response.clearCookie(STATE_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
+    if (result.user?.deletedAt) {
+      clearAuthCookies(response);
+      response.json({
+        resultType: 'SUCCESS',
+        ...(await this.withdrawnSignin(result.user, 'web')),
+      });
+      return;
+    }
     if (result.user) {
       const { id, passwordVersion } = result.user;
       setAuthCookies(
         response,
         await this.authTokens.issueWeb(id, passwordVersion),
       );
-    } else if (result.clearSession) {
-      clearAuthCookies(response);
     }
-    response.clearCookie(STATE_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
     response.redirect(result.url);
   }
 
@@ -327,10 +395,11 @@ export class AuthController {
   @ApiOperation({ summary: '카카오 앱 로그인' })
   async signinKakaoApp(
     @Body() dto: KakaoAppSigninDto,
-  ): Promise<{ message: string; data: OAuthAppSigninResDto & AppSigninResDto }> {
+  ) {
     const { user, isNewUser } = await this.oauthService.signinKakaoApp(
       dto.kakaoAccessToken,
     );
+    if (user.deletedAt) return this.withdrawnSignin(user, 'app');
     const { id, email, nickname, passwordVersion } = user;
     const { accessToken, refreshToken, accessTokenExpireIn } =
       await this.authTokens.issueApp(id, passwordVersion);
@@ -378,10 +447,18 @@ export class AuthController {
       body,
       readCookie(request, APPLE_STATE_COOKIE),
     );
+    response.clearCookie(APPLE_STATE_COOKIE, APPLE_STATE_COOKIE_OPTIONS);
+    if (user?.deletedAt) {
+      clearAuthCookies(response);
+      response.json({
+        resultType: 'SUCCESS',
+        ...(await this.withdrawnSignin(user, 'web')),
+      });
+      return;
+    }
     if (user) {
       setAuthCookies(response, await this.authTokens.issueWeb(user.id, user.passwordVersion));
     }
-    response.clearCookie(APPLE_STATE_COOKIE, APPLE_STATE_COOKIE_OPTIONS);
     response.redirect(303, url);
   }
 
@@ -392,11 +469,13 @@ export class AuthController {
   @ApiOperation({ summary: '애플 앱 로그인' })
   async signinAppleApp(
     @Body() dto: AppleAppSigninDto = {},
-  ): Promise<{ message: string; data: OAuthAppSigninResDto }> {
+  ) {
     const { user, isNewUser } = await this.oauthService.signinAppleApp(
       dto.identityToken,
       dto.user,
+      dto.authorizationCode,
     );
+    if (user.deletedAt) return this.withdrawnSignin(user, 'app');
     const { id, email, nickname, passwordVersion } = user;
     const { accessToken, refreshToken } = await this.authTokens.issueApp(id, passwordVersion);
     return {

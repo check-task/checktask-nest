@@ -39,4 +39,28 @@ describe('S3Service', () => {
     expect(url).toContain('X-Amz-Signature=');
     expect(url).toContain('X-Amz-Expires=300');
   });
+
+  it('프로필 키와 같은 버킷의 레거시 프로필 URL만 삭제한다', async () => {
+    const deleteObject = vi.spyOn(service, 'delete').mockResolvedValue(undefined);
+    try {
+      await service.deleteProfileImage('profile/current.png');
+      await service.deleteProfileImage(
+        'https://checktask-bucket.s3.ap-northeast-2.amazonaws.com/profile/legacy.png',
+      );
+      await service.deleteProfileImage(
+        'https://s3.ap-northeast-2.amazonaws.com/checktask-bucket/profile/path.png',
+      );
+      await service.deleteProfileImage(
+        'https://other-bucket.s3.ap-northeast-2.amazonaws.com/profile/other.png',
+      );
+      await service.deleteProfileImage('reference/attachment.png');
+      expect(deleteObject.mock.calls).toEqual([
+        ['profile/current.png'],
+        ['profile/legacy.png'],
+        ['profile/path.png'],
+      ]);
+    } finally {
+      deleteObject.mockRestore();
+    }
+  });
 });

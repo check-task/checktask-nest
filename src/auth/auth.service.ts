@@ -323,7 +323,7 @@ export class AuthService {
   async verifyEmailCredentials(
     email: string,
     password: string,
-  ): Promise<{ user: SigninUserDto; passwordVersion: number }> {
+  ): Promise<{ user: SigninUserDto; passwordVersion: number; deletedAt: Date | null }> {
     const user = await this.authRepository.findSigninAccount(email);
 
     if (
@@ -340,6 +340,7 @@ export class AuthService {
     return {
       user: { id: user.id, email: user.email, nickname: user.nickname },
       passwordVersion: user.passwordVersion,
+      deletedAt: user.deletedAt,
     };
   }
 

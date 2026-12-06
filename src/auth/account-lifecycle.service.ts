@@ -1,0 +1,321 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Cron } from '@nestjs/schedule';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  DataSource,
+  In,
+  IsNull,
+  LessThanOrEqual,
+  type EntityManager,
+} from 'typeorm';
+import { UserAlarm } from '../alarms/alarm.entity';
+import { Comment } from '../comments/comment.entity';
+import type { AuthChannel } from '../common/auth/strategies/jwt.strategy';
+import { AuthTokenService } from '../common/auth/auth-token.service';
+import { Provider } from '../common/enums';
+import { RedisService } from '../common/redis/redis.service';
+import {
+  BadRequestError,
+  UnauthorizedError,
+} from '../common/response/error/custom.error';
+import { S3Service } from '../common/s3/s3.service';
+import { Folder } from '../folders/folder.entity';
+import { Member } from '../tasks/entities/member.entity';
+import { TaskPriority } from '../tasks/entities/task-priority.entity';
+import { TaskService } from '../tasks/task.service';
+import { User } from '../users/entities/user.entity';
+
+const DAY_MS = 86_400_000;
+const RESTORE_TTL = 300;
+
+interface RestoreGrant {
+  userId: number;
+  deletedAt: string;
+  passwordVersion: number;
+  channel: AuthChannel;
+}
+
+@Injectable()
+export class AccountLifecycleService {
+  private readonly logger = new Logger(AccountLifecycleService.name);
+  private readonly retentionMs: number;
+
+  constructor(
+    private readonly source: DataSource,
+    private readonly redis: RedisService,
+    private readonly tokens: AuthTokenService,
+    private readonly config: ConfigService,
+    private readonly tasks: TaskService,
+    private readonly s3: S3Service,
+  ) {
+    const days = Number(config.get('DELETE_AFTER_DAYS') ?? 7);
+    if (!Number.isSafeInteger(days) || days < 1 || days > 36500) {
+      throw new Error(
+        'DELETE_AFTER_DAYS must be a positive integer up to 36500',
+      );
+    }
+    this.retentionMs = days * DAY_MS;
+  }
+
+  async withdraw(id: number, passwordVersion: number): Promise<string> {
+    const provider = await this.source.transaction(async (manager) => {
+      const provider = await this.markWithdrawn(manager, id, passwordVersion);
+      await this.tasks.removeUserFromTasks(manager, id);
+      return provider;
+    });
+    if (provider === Provider.KAKAO)
+      return '카카오 회원 탈퇴가 완료되었습니다.';
+    if (provider === Provider.APPLE) return '애플 회원 탈퇴가 완료되었습니다.';
+    return '회원 탈퇴가 완료되었습니다.';
+  }
+
+  private async markWithdrawn(
+    manager: EntityManager,
+    id: number,
+    passwordVersion: number,
+  ): Promise<Provider | null> {
+    const users = manager.getRepository(User);
+    const user = await users.findOne({ where: { id }, withDeleted: true });
+    if (!user)
+      throw new UnauthorizedError('UNAUTHORIZED', '인증 정보가 없습니다.');
+    if (
+      user.provider !== null &&
+      user.provider !== Provider.KAKAO &&
+      user.provider !== Provider.APPLE
+    ) {
+      throw new BadRequestError(
+        'UNSUPPORTED_PROVIDER',
+        '지원하지 않는 로그인 방식입니다.',
+      );
+    }
+    const result = await users.update(
+      { id, passwordVersion, deletedAt: IsNull() },
+      { deletedAt: new Date(), passwordVersion: () => 'password_version + 1' },
+    );
+    if (result.affected !== 1) {
+      const current = await users.findOne({ where: { id }, withDeleted: true });
+      if (
+        current?.deletedAt &&
+        current.passwordVersion === passwordVersion + 1
+      ) {
+        throw new BadRequestError(
+          'ALREADY_WITHDRAWN',
+          '이미 탈퇴 처리된 사용자입니다.',
+        );
+      }
+      throw new UnauthorizedError('UNAUTHORIZED', '유효하지 않은 토큰입니다.');
+    }
+    return user.provider;
+  }
+
+  async issueRestoreToken(
+    user: Pick<User, 'id' | 'deletedAt' | 'passwordVersion'>,
+    channel: AuthChannel,
+  ): Promise<string> {
+    const remainingMs =
+      (user.deletedAt?.getTime() ?? 0) + this.retentionMs - Date.now();
+    if (!user.deletedAt || remainingMs <= 0) {
+      throw new BadRequestError('USER_NOT_FOUND', '복구할 사용자가 없습니다.');
+    }
+    const token = randomBytes(32).toString('hex');
+    const grant: RestoreGrant = {
+      userId: user.id,
+      deletedAt: user.deletedAt.toISOString(),
+      passwordVersion: user.passwordVersion,
+      channel,
+    };
+    await this.redis.set(
+      this.restoreKey(token),
+      JSON.stringify(grant),
+      Math.min(RESTORE_TTL, Math.ceil(remainingMs / 1000)),
+    );
+    return token;
+  }
+
+  async restore(token: unknown) {
+    if (token == null || token === '') {
+      throw new BadRequestError('TOKEN_REQUIRED', '복구 토큰이 필요합니다.');
+    }
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) {
+      throw this.invalidToken();
+    }
+    const key = this.restoreKey(token);
+    const raw = await this.redis.get(key);
+    if (!raw) throw this.invalidToken();
+    const grant = JSON.parse(raw) as RestoreGrant;
+
+    const result = await this.source.transaction(async (manager) => {
+      const user = await manager.findOne(User, {
+        where: { id: grant.userId },
+        withDeleted: true,
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!user)
+        throw new BadRequestError(
+          'USER_NOT_FOUND',
+          '복구할 사용자가 없습니다.',
+        );
+      if (
+        user.deletedAt?.toISOString() !== grant.deletedAt ||
+        user.passwordVersion !== grant.passwordVersion ||
+        user.deletedAt.getTime() + this.retentionMs <= Date.now() ||
+        (await this.redis.get(key)) !== raw
+      ) {
+        throw this.invalidToken();
+      }
+      await manager.update(User, user.id, { deletedAt: null });
+      const tokens = await (grant.channel === 'web'
+        ? this.tokens.issueWeb(user.id, user.passwordVersion)
+        : this.tokens.issueApp(user.id, user.passwordVersion));
+      return { channel: grant.channel, tokens };
+    });
+    try {
+      await this.redis.del(key);
+    } catch {
+      this.logger.warn('사용한 복구 토큰의 Redis 키를 삭제하지 못했습니다.');
+    }
+    return result;
+  }
+
+  async rememberAppleToken(
+    id: number,
+    channel: AuthChannel,
+    clientId: string,
+    refreshToken: string,
+  ) {
+    if (!refreshToken) return;
+    // Apple 토큰은 최종 삭제 때까지 필요하다.
+    await this.redis.set(
+      this.appleKey(id, channel),
+      JSON.stringify({ clientId, refreshToken }),
+    );
+  }
+
+  @Cron('0 0 3 * * *', { waitForCompletion: true })
+  async purgeExpiredAccounts() {
+    const cutoff = new Date(Date.now() - this.retentionMs);
+    const users = await this.source.getRepository(User).find({
+      select: { id: true },
+      where: { deletedAt: LessThanOrEqual(cutoff) },
+      withDeleted: true,
+    });
+    for (const { id } of users) {
+      try {
+        await this.source.transaction(async (manager) => {
+          const user = await manager.findOne(User, {
+            where: { id, deletedAt: LessThanOrEqual(cutoff) },
+            withDeleted: true,
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!user) return;
+          await manager.delete(Comment, { userId: id });
+          await manager.delete(UserAlarm, { userId: id });
+          await manager.delete(TaskPriority, { userId: id });
+          await manager.delete(Member, { userId: id });
+          const folders = await manager.find(Folder, {
+            select: { id: true },
+            where: { userId: id },
+          });
+          if (folders.length) {
+            await manager.update(
+              Member,
+              { folderId: In(folders.map(({ id }) => id)) },
+              { folderId: null },
+            );
+          }
+          await manager.delete(Folder, { userId: id });
+          // 실패하면 탈퇴 상태를 유지하고 다음 배치에서 다시 정리한다.
+          await this.s3.deleteProfileImage(user.profileImage);
+          await this.disconnectProvider(user);
+          await manager.delete(User, id);
+        });
+      } catch (error) {
+        this.logger.error(`탈퇴 계정 정리 실패 (userId=${id})`, error);
+      }
+    }
+  }
+
+  private async disconnectProvider({ id, provider, providerId }: User) {
+    if (provider === Provider.KAKAO && providerId) {
+      const adminKey = this.config.getOrThrow<string>('KAKAO_ADMIN_KEY');
+      const response = await this.postProvider(
+        'https://kapi.kakao.com/v1/user/unlink',
+        {
+          target_id_type: 'user_id',
+          target_id: providerId,
+        },
+        { Authorization: `KakaoAK ${adminKey}` },
+      );
+      if (response.ok) return;
+      if (response.status === 400) {
+        const body = (await response.json().catch(() => null)) as {
+          code?: number;
+        } | null;
+        if (body?.code === -101) return;
+      }
+      throw new Error(`카카오 연결 해제 실패 (HTTP ${response.status})`);
+    }
+    if (provider === Provider.APPLE) {
+      await this.revokeAppleToken(id, 'web', 'APPLE_CLIENT_SECRET');
+      await this.revokeAppleToken(id, 'app', 'APPLE_APP_CLIENT_SECRET');
+    }
+  }
+
+  private async revokeAppleToken(
+    id: number,
+    channel: AuthChannel,
+    secretKey: string,
+  ) {
+    const key = this.appleKey(id, channel);
+    const raw = await this.redis.get(key);
+    if (!raw) return;
+    const { clientId, refreshToken } = JSON.parse(raw) as {
+      clientId: string;
+      refreshToken: string;
+    };
+    const response = await this.postProvider(
+      'https://appleid.apple.com/auth/revoke',
+      {
+        client_id: clientId,
+        client_secret: this.config.getOrThrow<string>(secretKey),
+        token: refreshToken,
+        token_type_hint: 'refresh_token',
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `애플 연결 해제 실패 (channel=${channel}, HTTP ${response.status})`,
+      );
+    }
+    await this.redis.del(key);
+  }
+
+  private async postProvider(
+    url: string,
+    fields: Record<string, string>,
+    headers?: Record<string, string>,
+  ) {
+    return fetch(url, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams(fields),
+      signal: AbortSignal.timeout(5000),
+    });
+  }
+
+  private invalidToken() {
+    return new BadRequestError(
+      'INVALID_TOKEN',
+      '유효하지 않거나 만료된 토큰입니다.',
+    );
+  }
+
+  private restoreKey(token: string) {
+    return `restore_token:${createHash('sha256').update(token).digest('hex')}`;
+  }
+
+  private appleKey(id: number, channel: AuthChannel) {
+    return `apple_refresh_token:${channel}:${id}`;
+  }
+}

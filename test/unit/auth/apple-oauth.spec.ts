@@ -5,6 +5,7 @@ import { AuthRepository, DuplicateAccountEmailError } from '../../../src/auth/au
 import { OAuthService } from '../../../src/auth/oauth.service';
 import { Provider } from '../../../src/common/enums';
 import { RedisService } from '../../../src/common/redis/redis.service';
+import type { AccountLifecycleService } from '../../../src/auth/account-lifecycle.service';
 
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const key = { ...publicKey.export({ format: 'jwk' }), kid: 'apple-key' };
@@ -42,6 +43,7 @@ function setup() {
       APPLE_REDIRECT_URI: 'https://api.example.com/api/v1/auth/apple/callback',
       APPLE_FRONTEND_URL: 'https://example.com',
     }),
+    {} as AccountLifecycleService,
   );
   const fetch = vi.fn().mockImplementation(async () => Response.json({ keys: [key] }));
   vi.stubGlobal('fetch', fetch);

@@ -162,6 +162,10 @@ export class AppleAppSigninDto {
 
   @ApiPropertyOptional({ type: String })
   @Allow()
+  authorizationCode?: unknown;
+
+  @ApiPropertyOptional({ type: String })
+  @Allow()
   user?: unknown;
 }
 

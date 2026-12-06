@@ -9,6 +9,7 @@ import type { AuthTokenService } from '../../../src/common/auth/auth-token.servi
 import { OAuthService } from '../../../src/auth/oauth.service';
 import type { User } from '../../../src/users/entities/user.entity';
 import type { RedisService } from '../../../src/common/redis/redis.service';
+import type { AccountLifecycleService } from '../../../src/auth/account-lifecycle.service';
 
 describe('OAuthService OAuth state', () => {
   function setup() {
@@ -28,11 +29,41 @@ describe('OAuthService OAuth state', () => {
         KAKAO_FRONTEND_LOCAL_URL: 'http://localhost:3000/auth/complete',
         APPLE_FRONTEND_LOCAL_URL: 'http://localhost:3000',
       }),
+      {} as AccountLifecycleService,
     );
     return { service, redis };
   }
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['kakao', 'apple'] as const)('returns the %s restore token directly from the browser callback', async (provider) => {
+    const { service } = setup();
+    const user = { id: 12, deletedAt: new Date(), passwordVersion: 3 } as User;
+    const result = { user, url: 'https://example.com/login' };
+    vi.spyOn(service, 'completeKakaoCallback').mockResolvedValue(result);
+    vi.spyOn(service, 'completeAppleCallback').mockResolvedValue(result);
+    const issueRestoreToken = vi.fn().mockResolvedValue('one-time-token');
+    const issueWeb = vi.fn();
+    const controller = new AuthController(
+      {} as AuthService,
+      service,
+      { issueWeb } as unknown as AuthTokenService,
+      { issueRestoreToken } as unknown as AccountLifecycleService,
+    );
+    const request = { headers: {} } as Request;
+    const response = { clearCookie: vi.fn(), json: vi.fn(), redirect: vi.fn() };
+    const res = response as unknown as Response;
+    if (provider === 'kakao') await controller.completeKakaoCallback({}, request, res);
+    else await controller.completeAppleCallback({}, request, res);
+
+    expect(issueRestoreToken).toHaveBeenCalledExactlyOnceWith(user, 'web');
+    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({
+      resultType: 'SUCCESS',
+      data: { withdrawnUser: true, restoreToken: 'one-time-token' },
+    }));
+    expect(response.redirect).not.toHaveBeenCalled();
+    expect(issueWeb).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['kakao', 'access_denied', 'KAKAO_AUTH_CANCELLED'],
@@ -44,6 +75,7 @@ describe('OAuthService OAuth state', () => {
       {} as AuthService,
       service,
       { issueWeb } as unknown as AuthTokenService,
+      {} as AccountLifecycleService,
     );
     const state = `local.${'a'.repeat(64)}`;
     const cookieName = `__Host-${provider}_oauth_state`;
