@@ -80,17 +80,36 @@ describe('AccountLifecycleService restore', () => {
 
   it('refuses to issue a grant at the seven-day boundary', async () => {
     const { service, account, redis } = setup(
-      new Date(Date.now() - 7 * 86_400_000),
+      new Date('2026-12-07T15:00:00+09:00'),
     );
-    await expect(
-      service.issueRestoreToken(account, 'web'),
-    ).rejects.toMatchObject({ errorCode: 'USER_NOT_FOUND' });
-    expect(redis.set).not.toHaveBeenCalled();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.parse('2026-12-13T23:59:59+09:00'));
+      const token = await service.issueRestoreToken(account, 'web');
+      expect(redis.set).toHaveBeenLastCalledWith(
+        expect.any(String),
+        expect.any(String),
+        1,
+      );
+
+      now.mockReturnValue(Date.parse('2026-12-14T00:00:00+09:00'));
+      await expect(
+        service.issueRestoreToken(account, 'web'),
+      ).rejects.toMatchObject({ errorCode: 'USER_NOT_FOUND' });
+      await expect(service.restore(token)).rejects.toMatchObject({
+        errorCode: 'INVALID_TOKEN',
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 });
 
 describe('AccountLifecycleService final cleanup', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   it('keeps a failed unlink eligible for the next batch and then deletes the account', async () => {
     const user = {
@@ -104,8 +123,9 @@ describe('AccountLifecycleService final cleanup', () => {
       find: vi.fn().mockResolvedValue([]),
       delete: vi.fn(),
     };
+    const find = vi.fn().mockResolvedValue([{ id: user.id }]);
     const source = {
-      getRepository: () => ({ find: async () => [{ id: user.id }] }),
+      getRepository: () => ({ find }),
       transaction: async (run: (manager: EntityManager) => unknown) =>
         run(manager as unknown as EntityManager),
     };
@@ -124,7 +144,20 @@ describe('AccountLifecycleService final cleanup', () => {
       { deleteProfileImage } as unknown as S3Service,
     );
 
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Date.parse('2026-12-14T00:00:00+09:00'),
+    );
     await service.purgeExpiredAccounts();
+    expect(find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          deletedAt: expect.objectContaining({
+            type: 'lessThan',
+            value: new Date('2026-12-08T00:00:00+09:00'),
+          }),
+        },
+      }),
+    );
     expect(manager.delete).not.toHaveBeenCalledWith(User, user.id);
     await service.purgeExpiredAccounts();
     expect(fetch).toHaveBeenCalledTimes(2);

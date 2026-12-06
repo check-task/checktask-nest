@@ -2,13 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  DataSource,
-  In,
-  IsNull,
-  LessThanOrEqual,
-  type EntityManager,
-} from 'typeorm';
+import { DataSource, In, IsNull, LessThan, type EntityManager } from 'typeorm';
 import { UserAlarm } from '../alarms/alarm.entity';
 import { Comment } from '../comments/comment.entity';
 import type { AuthChannel } from '../common/auth/strategies/jwt.strategy';
@@ -27,7 +21,14 @@ import { TaskService } from '../tasks/task.service';
 import { User } from '../users/entities/user.entity';
 
 const DAY_MS = 86_400_000;
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const RESTORE_TTL = 300;
+
+function startOfKoreanDay(timestamp: number): number {
+  return (
+    Math.floor((timestamp + KST_OFFSET_MS) / DAY_MS) * DAY_MS - KST_OFFSET_MS
+  );
+}
 
 interface RestoreGrant {
   userId: number;
@@ -113,9 +114,10 @@ export class AccountLifecycleService {
     user: Pick<User, 'id' | 'deletedAt' | 'passwordVersion'>,
     channel: AuthChannel,
   ): Promise<string> {
-    const remainingMs =
-      (user.deletedAt?.getTime() ?? 0) + this.retentionMs - Date.now();
-    if (!user.deletedAt || remainingMs <= 0) {
+    const remainingMs = user.deletedAt
+      ? this.restoreDeadline(user.deletedAt) - Date.now()
+      : 0;
+    if (remainingMs <= 0 || !user.deletedAt) {
       throw new BadRequestError('USER_NOT_FOUND', '복구할 사용자가 없습니다.');
     }
     const token = randomBytes(32).toString('hex');
@@ -159,7 +161,7 @@ export class AccountLifecycleService {
       if (
         user.deletedAt?.toISOString() !== grant.deletedAt ||
         user.passwordVersion !== grant.passwordVersion ||
-        user.deletedAt.getTime() + this.retentionMs <= Date.now() ||
+        this.restoreDeadline(user.deletedAt) <= Date.now() ||
         (await this.redis.get(key)) !== raw
       ) {
         throw this.invalidToken();
@@ -192,19 +194,26 @@ export class AccountLifecycleService {
     );
   }
 
-  @Cron('0 0 3 * * *', { waitForCompletion: true })
+  private restoreDeadline(deletedAt: Date): number {
+    return startOfKoreanDay(deletedAt.getTime()) + this.retentionMs;
+  }
+
+  @Cron('0 0 0 * * *', { timeZone: 'Asia/Seoul', waitForCompletion: true })
   async purgeExpiredAccounts() {
-    const cutoff = new Date(Date.now() - this.retentionMs);
+    const cutoff = new Date(
+      startOfKoreanDay(Date.now()) - this.retentionMs + DAY_MS,
+    );
+    const expired = LessThan(cutoff);
     const users = await this.source.getRepository(User).find({
       select: { id: true },
-      where: { deletedAt: LessThanOrEqual(cutoff) },
+      where: { deletedAt: expired },
       withDeleted: true,
     });
     for (const { id } of users) {
       try {
         await this.source.transaction(async (manager) => {
           const user = await manager.findOne(User, {
-            where: { id, deletedAt: LessThanOrEqual(cutoff) },
+            where: { id, deletedAt: expired },
             withDeleted: true,
             lock: { mode: 'pessimistic_write' },
           });
