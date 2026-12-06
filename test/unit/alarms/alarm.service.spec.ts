@@ -1,4 +1,4 @@
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, IsNull, Not, Repository } from 'typeorm';
 import { AlarmType } from '../../../src/alarms/alarm-type.enum';
 import { UserAlarm } from '../../../src/alarms/alarm.entity';
 import {
@@ -330,6 +330,22 @@ describe('AlarmService', () => {
   });
 
   describe('sendDueAlarms', () => {
+    it('활성 사용자의 알림만 조회하고 발송 대상이 없으면 토큰을 읽지 않는다', async () => {
+      alarmRepository.find.mockResolvedValue([]);
+
+      await service.sendDueAlarms();
+
+      expect(alarmRepository.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            user: { id: Not(IsNull()), deletedAt: IsNull() },
+          }),
+        }),
+      );
+      expect(redisService.get).not.toHaveBeenCalled();
+      expect(fcmService.send).not.toHaveBeenCalled();
+    });
+
     it('보낸 적 없는 알림만 발송하고, 성공하면 발송 표시를 남긴다', async () => {
       alarmRepository.find.mockResolvedValue([
         { ...alarm, id: 10 },

@@ -3,10 +3,11 @@ import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import type { Request } from 'express';
 import { UnauthorizedError } from '../../response/error/custom.error';
-import { readAccessCredential } from '../strategies/jwt.strategy';
+import { readAccessCredential, WITHDRAWAL_REQUEST } from '../strategies/jwt.strategy';
 import { assertCookieOrigin } from './cookie-origin.guard';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+export const WithdrawalRoute = Reflector.createDecorator<boolean>();
 
 //전역 인증 가드. @Public() 라우트는 인증을 건너뛴다.
 //검사를 할 지 말 지 결정한다.
@@ -23,7 +24,10 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     ]);
     if (isPublic) return true;
 
-    const request = context.switchToHttp().getRequest<Request>();
+    const request = context.switchToHttp().getRequest<Request & { [WITHDRAWAL_REQUEST]?: boolean }>();
+    if (this.reflector.get(WithdrawalRoute, context.getHandler())) {
+      request[WITHDRAWAL_REQUEST] = true;
+    }
     if (
       !SAFE_METHODS.has(request.method) &&
       readAccessCredential(request)?.channel === 'web'

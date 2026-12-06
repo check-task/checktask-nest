@@ -8,6 +8,7 @@ import { toKstString } from '../common/utils/date.util';
 import type { User } from '../users/entities/user.entity';
 import type { AppleCallbackDto, SocialAgreementDto } from './auth.dto';
 import { AuthRepository, DuplicateAccountEmailError } from './auth.repository';
+import { AccountLifecycleService } from './account-lifecycle.service';
 
 export const KAKAO_FLOW_TTL = 600;
 export const APPLE_FLOW_TTL = 600;
@@ -37,6 +38,7 @@ export class OAuthService {
     private readonly authRepository: AuthRepository,
     private readonly redisService: RedisService,
     private readonly config: ConfigService,
+    private readonly lifecycle: AccountLifecycleService,
   ) {}
 
   startApple(target: unknown) {
@@ -83,7 +85,7 @@ export class OAuthService {
     const nonce = this.digest(state);
     const keys = await this.appleKeys();
     const claims = this.verifyAppleToken(identityToken, clientId, keys, nonce);
-    const exchanged = await this.requestApple<{ id_token?: unknown }>('/auth/token', {
+    const exchanged = await this.requestApple<{ id_token?: unknown; refresh_token?: unknown }>('/auth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -98,11 +100,14 @@ export class OAuthService {
     if (claims.sub !== confirmed.sub) throw this.invalidAppleToken();
 
     const result = await this.signinAppleAccount(claims, nickname);
+    if (typeof exchanged.refresh_token === 'string') {
+      await this.lifecycle.rememberAppleToken(result.user.id, 'web', clientId, exchanged.refresh_token);
+    }
     url.searchParams.set('isNewUser', String(result.isNewUser));
     return { user: result.user, url: url.toString() };
   }
 
-  async signinAppleApp(identityToken: unknown, user: unknown) {
+  async signinAppleApp(identityToken: unknown, user: unknown, authorizationCode?: unknown) {
     if (identityToken === undefined || identityToken === null || identityToken === '') {
       throw new BadRequestError('TOKEN_REQUIRED', 'Apple 토큰을 입력해주세요.');
     }
@@ -111,8 +116,32 @@ export class OAuthService {
     }
     const nickname = this.appleNickname(user);
     const clientId = this.requiredConfig('APPLE_APP_CLIENT_ID');
-    const claims = this.verifyAppleToken(identityToken, clientId, await this.appleKeys());
-    return this.signinAppleAccount(claims, nickname);
+    const keys = await this.appleKeys();
+    const claims = this.verifyAppleToken(identityToken, clientId, keys);
+    let refreshToken: unknown;
+    if (authorizationCode !== undefined) {
+      if (typeof authorizationCode !== 'string' || !authorizationCode.trim() || authorizationCode.length > 2048) {
+        throw new BadRequestError('INVALID_APPLE_REQUEST', 'Apple 인증 코드가 올바르지 않습니다.');
+      }
+      const exchanged = await this.requestApple<{ id_token?: unknown; refresh_token?: unknown }>('/auth/token', {
+        method: 'POST',
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: this.requiredConfig('APPLE_APP_CLIENT_SECRET'),
+          grant_type: 'authorization_code',
+          code: authorizationCode,
+        }),
+      });
+      if (this.verifyAppleToken(exchanged.id_token, clientId, keys).sub !== claims.sub) {
+        throw this.invalidAppleToken();
+      }
+      refreshToken = exchanged.refresh_token;
+    }
+    const result = await this.signinAppleAccount(claims, nickname);
+    if (typeof refreshToken === 'string') {
+      await this.lifecycle.rememberAppleToken(result.user.id, 'app', clientId, refreshToken);
+    }
+    return result;
   }
 
   private async signinAppleAccount(claims: AppleClaims, nickname?: string) {
@@ -142,9 +171,6 @@ export class OAuthService {
         }
         throw error;
       }
-    }
-    if (user.deletedAt) {
-      throw new UnauthorizedError('ALREADY_WITHDRAWN', '이미 탈퇴한 계정입니다.');
     }
     return { user, isNewUser: await this.needsAgreement(user.id) };
   }
@@ -322,21 +348,6 @@ export class OAuthService {
     const profile = await this.getKakaoProfile(token.access_token);
     const user = await this.findOrCreateUser(profile);
 
-    if (user.deletedAt) {
-      const restoreToken = randomBytes(32).toString('hex');
-      await this.redisService.set(
-        `kakao_restore_token:${this.digest(restoreToken)}`,
-        JSON.stringify({
-          userId: user.id,
-          deletedAt: user.deletedAt.toISOString(),
-        }),
-        KAKAO_FLOW_TTL,
-      );
-      const login = new URL('/login', url);
-      login.searchParams.set('status', 'withdrawn');
-      login.searchParams.set('token', restoreToken);
-      return { url: login.toString(), user: null, clearSession: true };
-    }
     const isNewUser = await this.needsAgreement(user.id);
     url.searchParams.set('isNewUser', String(isNewUser));
     return { url: url.toString(), user };
@@ -344,7 +355,7 @@ export class OAuthService {
 
   /**
    * 카카오 SDK 토큰의 앱 ID와 사용자 ID를 확인하고 서비스 계정을 조회하거나 생성한다.
-   * @throws BadRequestError 토큰 누락·만료, 이메일 중복 또는 탈퇴 계정
+   * @throws BadRequestError 토큰 누락·만료 또는 이메일 중복
    */
   async signinKakaoApp(accessToken: unknown) {
     if (accessToken == null || accessToken === '') {
@@ -378,12 +389,6 @@ export class OAuthService {
     } catch (error) {
       if (error instanceof UnauthorizedError) throw this.invalidAppToken();
       throw error;
-    }
-    if (user.deletedAt) {
-      throw new BadRequestError(
-        'ALREADY_WITHDRAWN',
-        '이미 탈퇴 처리된 사용자입니다.',
-      );
     }
     return { user, isNewUser: await this.needsAgreement(user.id) };
   }
