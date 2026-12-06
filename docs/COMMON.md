@@ -54,7 +54,7 @@ src/common/
 
 ## auth
 
-Access Token **검증**만 담당합니다. 발급(로그인·재발급)은 `auth` 도메인이 합니다.
+공통 `auth`는 Access Token을 검증하며, [AuthTokenService](../src/common/auth/auth-token.service.ts)가 인증 토큰 발급과 Refresh Token 갱신을 담당합니다.
 
 ```
 요청 → JwtAuthGuard (@Public()이면 통과) → JwtStrategy (서명·만료 확인 → validate) → request.user = { id }
