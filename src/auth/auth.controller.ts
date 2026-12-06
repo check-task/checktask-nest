@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, HttpCode, Patch, Post, Query, Req, Res, UploadedFile, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiBody, ApiConsumes, ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiHeader, ApiInternalServerErrorResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { ACCESS_TOKEN_COOKIE_OPTIONS, clearAuthCookies, extractAccessTokenCookie, readCookie, REFRESH_TOKEN_COOKIE, setAuthCookies } from '../common/auth/auth-cookie';
 import { CurrentUser, type UserPayload } from '../common/auth/decorators/current-user.decorator';
@@ -35,6 +35,7 @@ export class AuthController {
   @Post('signup')
   @HttpCode(SUCCESS_CODE.CREATED.status)
   @ApiOperation({ summary: '자체 회원가입' })
+  @ApiInternalServerErrorResponse({ description: 'SIGNUP_FAILED — 회원가입 처리 실패' })
   @SignupMultipart()
   async signup(
     @SignupBody body: Readonly<SignupDto>,
@@ -291,7 +292,10 @@ export class AuthController {
   @Get('kakao/callback')
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
-  @ApiOperation({ summary: '카카오 웹 로그인 콜백' })
+  @ApiOperation({
+    summary: '카카오 웹 로그인 콜백',
+    description: '로그인 취소 시 프론트엔드 /login?error=KAKAO_AUTH_CANCELLED로 이동합니다.',
+  })
   async completeKakaoCallback(
     @Query() { code, state, error }: OAuthCallbackDto,
     @Req() request: Request,
@@ -309,7 +313,7 @@ export class AuthController {
         response,
         await this.authTokens.issueWeb(id, passwordVersion),
       );
-    } else {
+    } else if (result.clearSession) {
       clearAuthCookies(response);
     }
     response.clearCookie(STATE_COOKIE, ACCESS_TOKEN_COOKIE_OPTIONS);
@@ -360,7 +364,10 @@ export class AuthController {
   @Post('apple/callback')
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
-  @ApiOperation({ summary: '애플 웹 로그인 콜백' })
+  @ApiOperation({
+    summary: '애플 웹 로그인 콜백',
+    description: '로그인 취소 시 프론트엔드 /login?error=APPLE_AUTH_CANCELLED로 이동합니다.',
+  })
   @ApiConsumes('application/x-www-form-urlencoded')
   async completeAppleCallback(
     @Body() body: AppleCallbackDto = {},
@@ -371,7 +378,9 @@ export class AuthController {
       body,
       readCookie(request, APPLE_STATE_COOKIE),
     );
-    setAuthCookies(response, await this.authTokens.issueWeb(user.id, user.passwordVersion));
+    if (user) {
+      setAuthCookies(response, await this.authTokens.issueWeb(user.id, user.passwordVersion));
+    }
     response.clearCookie(APPLE_STATE_COOKIE, APPLE_STATE_COOKIE_OPTIONS);
     response.redirect(303, url);
   }
