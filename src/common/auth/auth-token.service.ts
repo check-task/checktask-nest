@@ -1,16 +1,16 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
-import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID } from 'node:crypto';
-import { IsNull, Repository } from 'typeorm';
-import type {
-  AccessTokenPayload,
-  AuthChannel,
-} from '../common/auth/strategies/jwt.strategy';
-import { RedisService } from '../common/redis/redis.service';
-import { UnauthorizedError } from '../common/response/error/custom.error';
-import { User } from '../users/entities/user.entity';
+import type { AccessTokenPayload, AuthChannel } from './strategies/jwt.strategy';
+import { RedisService } from '../redis/redis.service';
+import { UnauthorizedError } from '../response/error/custom.error';
+
+export const AUTH_SESSION_ACCOUNT_LOOKUP = Symbol('AUTH_SESSION_ACCOUNT_LOOKUP');
+
+export interface AuthSessionAccountLookup {
+  hasActivePasswordVersion(userId: number, passwordVersion: number): Promise<boolean>;
+}
 
 // 검증을 마친 토큰이 현재 토큰과 다르면 해당 세션의 갱신 권한을 폐기한다.
 const ROTATE_REFRESH_TOKEN = `
@@ -42,7 +42,8 @@ export class AuthTokenService {
   constructor(
     private readonly jwt: JwtService,
     private readonly redis: RedisService,
-    @InjectRepository(User) private readonly users: Repository<User>,
+    @Inject(AUTH_SESSION_ACCOUNT_LOOKUP)
+    private readonly accountLookup: AuthSessionAccountLookup,
     config: ConfigService,
   ) {
     this.accessExpiry =
@@ -57,10 +58,12 @@ export class AuthTokenService {
       .digest();
   }
 
+  /** 브라우저 쿠키 인증용 토큰과 갱신 세션을 발급한다. */
   issueWeb(userId: number, passwordVersion: number) {
     return this.issue(userId, 'web', passwordVersion);
   }
 
+  /** 모바일 Bearer 인증용 토큰과 갱신 세션을 발급한다. */
   issueApp(userId: number, passwordVersion: number) {
     return this.issue(userId, 'app', passwordVersion);
   }
@@ -95,14 +98,23 @@ export class AuthTokenService {
     };
   }
 
+  /**
+   * 웹 세션의 토큰을 교체한다.
+   * @throws UnauthorizedError 세션이 만료됐거나 갱신 토큰이 유효하지 않음
+   */
   rotateWeb(token: string | null) {
     return this.rotate(token, 'web');
   }
 
+  /**
+   * 앱 세션의 토큰을 교체한다.
+   * @throws UnauthorizedError 세션이 만료됐거나 갱신 토큰이 유효하지 않음
+   */
   rotateApp(token: string | null) {
     return this.rotate(token, 'app');
   }
 
+  /** 토큰의 발급 경로가 일치할 때 해당 갱신 세션을 폐기한다. */
   async revokeRefreshSession(token: string | null, channel: AuthChannel) {
     const payload = await this.verifyRefresh(token);
     if (payload?.channel === channel) {
@@ -116,11 +128,10 @@ export class AuthTokenService {
     // 기존 토큰은 최초 비밀번호 버전에 속한다.
     const { userId, sessionId, jti, exp, passwordVersion = 0 } = payload;
     const sessionKey = this.sessionKey(sessionId);
-    const userExists = await this.users.existsBy({
-      id: userId,
-      provider: IsNull(),
+    const userExists = await this.accountLookup.hasActivePasswordVersion(
+      userId,
       passwordVersion,
-    });
+    );
     if (!userExists) {
       await this.redis.del(sessionKey);
       throw this.invalidRefresh();

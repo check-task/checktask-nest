@@ -9,7 +9,7 @@
 
 ```
 src/common/
-├── auth/                       # 전역 토큰 "검증" (발급은 auth 도메인)
+├── auth/                       # 토큰 발급·검증, 세션 갱신과 인증 쿠키
 │   ├── guards/                   jwt-auth.guard.ts          (전역 인증 가드, @Public() 예외)
 │   ├── strategies/               jwt.strategy.ts            (Access Token 검증)
 │   ├── decorators/               current-user.decorator.ts / public.decorator.ts
@@ -54,7 +54,7 @@ src/common/
 
 ## auth
 
-Access Token **검증**만 담당합니다. 발급(로그인·재발급)은 `auth` 도메인이 합니다.
+공통 `auth`는 Access Token을 검증하며, [AuthTokenService](../src/common/auth/auth-token.service.ts)가 인증 토큰 발급과 Refresh Token 갱신을 담당합니다.
 
 ```
 요청 → JwtAuthGuard (@Public()이면 통과) → JwtStrategy (서명·만료 확인 → validate) → request.user = { id }
@@ -335,6 +335,29 @@ return toOffsetPage(items.map(TaskResponseDto.from), totalCount, query, 'taskLis
 | auth | `JWT_SECRET` | ✅ | Access Token 서명 키 |
 | auth | `JWT_ACCESS_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN` | | Access Token 만료 시간(기본 `1h`)과 Refresh 세션의 전체 유효 기간(기본 `7d`) |
 | auth | `JWT_REFRESH_SECRET` | | Refresh Token 서명 키 파생에 사용할 비밀값. 미설정 시 `JWT_SECRET`에서 용도를 분리한 키를 파생 |
+| auth | `KAKAO_CLIENT_ID` | | 카카오 웹 로그인 사용 시 REST API 키 |
+| auth | `KAKAO_APP_ID` | | 카카오 앱 로그인 사용 시 카카오 디벨로퍼스의 숫자 앱 ID |
+| auth | `KAKAO_CLIENT_SECRET` | | 카카오 로그인 Client Secret을 활성화한 경우 해당 값 |
+| auth | `KAKAO_REDIRECT_URI` | | 카카오 개발자 콘솔에 등록한 전체 콜백 URL (`/api/v1/auth/kakao/callback`) |
+| auth | `KAKAO_FRONTEND_URL` | | 웹 로그인 성공 후 이동할 전체 프론트엔드 URL |
+| auth | `KAKAO_FRONTEND_LOCAL_URL` | | 로그인 시작 시 `state=local`로 요청한 경우 사용할 프론트엔드 URL |
+| auth | `APPLE_WEB_CLIENT_ID` | | Apple 웹 로그인용 Services ID |
+| auth | `APPLE_APP_CLIENT_ID` | | Apple 네이티브 앱 로그인용 iOS Bundle ID |
+| auth | `APPLE_CLIENT_SECRET` | | Apple 웹 로그인 코드 교환에 사용하는 Services ID용 서명 JWT |
+| auth | `APPLE_REDIRECT_URI` | | Apple에 등록한 웹 로그인 HTTPS 콜백 전체 URL (`/api/v1/auth/apple/callback`) |
+| auth | `APPLE_FRONTEND_URL` | | Apple 웹 로그인 후 이동할 운영 프론트엔드 origin |
+| auth | `APPLE_FRONTEND_LOCAL_URL` | | Apple 웹 로그인 시작 시 `state=local`을 사용할 경우의 프론트엔드 origin |
 | fcm | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | ✅ | 개인 키의 줄바꿈은 `\n`으로 적고 따옴표로 감쌉니다. |
 | mail | `EMAIL_USER`, `EMAIL_PASSWORD` | ✅ | Gmail 앱 비밀번호 |
 | swagger | `SWAGGER_USER`, `SWAGGER_PASSWORD` | 운영만 ✅ | 운영에서 `/docs` Basic Auth 계정 |
+
+### Apple 웹 로그인 시크릿 갱신
+
+Apple 웹 로그인에는 웹용 설정 5개 중 사용하는 프론트엔드 환경의 origin과 Services ID, 시크릿, 콜백 URL이 필요합니다. 네이티브 앱 로그인은 Apple 관련 환경변수 중 `APPLE_APP_CLIENT_ID`를 사용합니다.
+
+웹 콜백은 코드 교환마다 설정된 `APPLE_CLIENT_SECRET`을 전송합니다. JWT가 만료되면 API 프로세스는 계속 실행되지만 Apple이 코드 교환을 `invalid_client`로 거절해 웹 로그인이 실패합니다. [Apple 오류 문서](https://developer.apple.com/documentation/technotes/tn3107-resolving-sign-in-with-apple-response-errors?language=objc)
+
+1. 배포 담당자는 현재 JWT의 `exp`를 기준으로 만료일을 기록하고, 교체와 검증에 필요한 여유를 두고 만료 전에 알림을 설정합니다.
+2. 만료 전에 Apple 서명 키와 해당 환경의 Services ID로 새 client secret JWT를 발급하고, 배포 환경의 `APPLE_CLIENT_SECRET`을 교체합니다.
+3. 새 환경 변수 값이 적용되도록 해당 환경의 API 프로세스를 재시작합니다.
+4. 해당 환경에서 Apple 웹 로그인을 끝까지 진행해 콜백 후 프론트엔드로 이동하고 인증 세션이 발급되는지 확인합니다. 새 JWT의 만료일과 다음 교체 알림을 갱신합니다.

@@ -1,8 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type { Repository } from 'typeorm';
+import type { DataSource, Repository } from 'typeorm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthTokenService } from '../../../src/auth/auth-token.service';
+import { AuthTokenService } from '../../../src/common/auth/auth-token.service';
+import { AuthRepository } from '../../../src/auth/auth.repository';
 import type { RedisService } from '../../../src/common/redis/redis.service';
 import { User } from '../../../src/users/entities/user.entity';
 
@@ -37,7 +38,7 @@ describe('AuthTokenService', () => {
   const service = new AuthTokenService(
     jwt,
     redis as unknown as RedisService,
-    users as unknown as Repository<User>,
+    new AuthRepository(users as unknown as Repository<User>, {} as DataSource),
     config,
   );
 
@@ -52,6 +53,7 @@ describe('AuthTokenService', () => {
     expect(initial.accessTokenExpireIn).toBe(3600);
     const next = await service.rotateWeb(initial.refreshToken);
 
+    expect(users.existsBy).toHaveBeenCalledWith({ id: 42, passwordVersion: 0 });
     expect(next.refreshToken).not.toBe(initial.refreshToken);
     expect(next.refreshExpiresAt).toEqual(initial.refreshExpiresAt);
     expect(await jwt.verifyAsync(next.accessToken)).toMatchObject({
