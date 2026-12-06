@@ -145,6 +145,37 @@ describe('AccountLifecycleService Apple withdrawal', () => {
   });
 });
 
+describe('AccountLifecycleService Apple token storage', () => {
+  it.each(['web', 'app'] as const)(
+    'skips the %s token write if the user was permanently deleted',
+    async (channel) => {
+      const findOne = vi.fn().mockResolvedValue(null);
+      const redis = { set: vi.fn() };
+      const service = new AccountLifecycleService(
+        {
+          transaction: async (run: (manager: EntityManager) => unknown) =>
+            run({ findOne } as unknown as EntityManager),
+        } as DataSource,
+        redis as unknown as RedisService,
+        {} as AuthTokenService,
+        new ConfigService(),
+        {} as TaskService,
+        {} as S3Service,
+      );
+
+      await service.rememberAppleToken(12, channel, 'client', 'refresh');
+
+      expect(findOne).toHaveBeenCalledWith(User, {
+        select: { id: true },
+        where: { id: 12, provider: Provider.APPLE },
+        withDeleted: true,
+        lock: { mode: 'pessimistic_read' },
+      });
+      expect(redis.set).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('AccountLifecycleService final cleanup', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

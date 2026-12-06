@@ -210,11 +210,20 @@ export class AccountLifecycleService {
     refreshToken: string,
   ) {
     if (!refreshToken) return;
-    // Apple 토큰은 최종 삭제 때까지 필요하다.
-    await this.redis.set(
-      this.appleKey(id, channel),
-      JSON.stringify({ clientId, refreshToken }),
-    );
+    await this.source.transaction(async (manager) => {
+      // 영구 삭제와 같은 사용자 행을 잠근 상태에서만 토큰을 저장한다.
+      const user = await manager.findOne(User, {
+        select: { id: true },
+        where: { id, provider: Provider.APPLE },
+        withDeleted: true,
+        lock: { mode: 'pessimistic_read' },
+      });
+      if (!user) return;
+      await this.redis.set(
+        this.appleKey(id, channel),
+        JSON.stringify({ clientId, refreshToken }),
+      );
+    });
   }
 
   private restoreDeadline(deletedAt: Date): number {
