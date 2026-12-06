@@ -9,6 +9,7 @@ import {
   IsNull,
   LessThanOrEqual,
   MoreThan,
+  Not,
   Repository,
 } from 'typeorm';
 import { SubTaskStatus } from '../common/enums';
@@ -479,6 +480,7 @@ export class AlarmService {
    * - 알림 시각이 PUSH_WINDOW_HOURS 안인 알림만 보낸다. (오래된 알림이 계속 다시 발송되지 않게)
    * - 보낸 알림은 pushed_alarm 키로 표시해 다음 실행에서 다시 보내지 않는다.
    * - 토큰이 없는 사용자는 건너뛰고, 만료된 토큰은 지운다.
+   * - 탈퇴 상태의 사용자는 푸시 발송 대상에서 제외한다.
    */
   async sendDueAlarms(): Promise<void> {
     const now = new Date();
@@ -487,6 +489,8 @@ export class AlarmService {
       where: {
         isRead: false,
         alarmDate: Between(addHours(now, -PUSH_WINDOW_HOURS), now),
+        // LEFT JOIN에서 탈퇴 사용자가 빠져도 NULL 행이 조건을 통과하지 않게 한다.
+        user: { id: Not(IsNull()), deletedAt: IsNull() },
       },
       order: { alarmDate: 'ASC' },
     });
